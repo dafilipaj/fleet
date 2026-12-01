@@ -1106,6 +1106,46 @@ kind has none; a caller that does not know a reason goes by `kind` alone):
 | `host_shared` | `job_in_front` | the agent is suspended or in the background, and another job of the pane's shell is in front of it |
 | `host_shared` | `other_jobs` | another job is stopped on the pane's terminal (in front of the agent or behind it) |
 
+### Opening in iTerm2
+
+`fleet [-n] open <target> [--json] [--expect-pid <n> --expect-start <t>]` shows a session in
+iTerm2, on this Mac (another host is `usage`):
+
+- **Exact targets only** and **that process only**, as `close`: `id:<session_id>` or `pid:<n>`;
+  `--expect-pid` / `--expect-start` name the process the caller saw, else `target_changed`.
+- **An iTerm2 session** (backend `iterm`): iTerm2 comes to the front with its window, tab and
+  session selected. `how: "focused"`. One iTerm2 no longer has (or iTerm2 not running) is
+  `target_not_found`, and iTerm2 isn't launched to find out.
+- **A tmux session already shown in iTerm2**: a plain `tmux attach` in an iTerm2 session (matched
+  by the client's tty), or the native window iTerm2's tmux integration draws for the pane
+  (matched by the iTerm2 session's `pid` variable, which is the pane's process): that one comes
+  to the front. `how: "focused"`. The integration attached but no window showing the pane is
+  `already_attached`, and nothing is created.
+- **Otherwise** (no client, or clients only in other apps): a new iTerm2 tab in its current
+  window, or a window when none is open or the current one is a window the tmux integration
+  draws (a tab there would be that tmux session's), runs `<tmux> -u -S <socket> -CC attach -t =<name>` as
+  its command, nothing typed into a shell: the absolute tmux, the server's socket and the exact
+  name. Fleet then waits up to 10 s for that new control-mode client. `how: "attached"`; none
+  showing up is `outcome_uncertain`, with the new tab's `handle`.
+- **Still that process, right before iTerm2 is driven:** the target is resolved again after the
+  look at iTerm2 (where macOS's Automation prompt shows; iTerm2 not running is launched first
+  for an attach, so the prompt shows there), and a process or place that changed meanwhile is
+  `target_changed` (`target_not_found` once gone), nothing opened.
+- **iTerm2 by bundle id** (`com.googlecode.iterm2`), checked as installed through Launch Services
+  before any AppleScript, so macOS never asks where it is (`iterm_missing`); a look at iTerm2's
+  sessions never launches it. macOS refusing the Apple events (-1743) is `not_permitted`; any
+  other script failure `backend_failed`.
+- **Never closes, hides or detaches** an iTerm2 window, tab or session, or a tmux client, and
+  types nothing into the session: a scripted close of a `-CC` window kills the session it shows.
+- `-n` runs the checks and the read-only look, and reports the plan.
+
+`--json`: `{ ok, host, session_id, pid, harness, backend, tmux_session, how, handle, dry_run }`
+(`handle` the iTerm2 session brought forward or created), or `{ ok: false, host, kind, error,
+handle }` (`handle` the tab created before an `outcome_uncertain`, else
+`null`). Kinds: `usage`, the target kinds, `target_changed`, `backend_unsupported` (backend
+`unknown`, or `FLEET_FIXTURE`), `iterm_missing`, `not_permitted`, `already_attached`,
+`backend_failed`, `outcome_uncertain`, `io`. `FLEET_PATH_ONLY` refuses it (`usage`).
+
 ### Switching the model
 
 `fleet [-n] model <target> <model-id> [--json] [--expect-pid <n> --expect-start <t>]

@@ -24,7 +24,7 @@ end findSession"#;
 
 /// Run a static AppleScript, passing dynamic values as argv (injection-safe). Every iTerm
 /// action goes through here, so this is where `FLEET_PATH_ONLY` refuses iTerm.
-fn osa(script: &str, args: &[&str]) -> Result<String> {
+pub(crate) fn osa(script: &str, args: &[&str]) -> Result<String> {
     crate::core::tools::deny_path_only("the iTerm backend")?;
     // One file per call: Fleet.app runs several scripts at once from one process.
     static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

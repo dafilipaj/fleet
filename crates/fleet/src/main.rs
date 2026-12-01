@@ -6,10 +6,10 @@ use colored::Colorize;
 use fleet::cli::{
     answer as answer_cmd, brief as brief_cmd, close as close_cmd, commands, config_cmd,
     diff as diff_cmd, effort as effort_cmd, github as github_cmd, group, hosts as host_cmds, init,
-    jobs as jobs_cmd, messages as messages_cmd, model as model_cmd, productive as productive_cmd,
-    prs as prs_cmd, repos as repos_cmd, restore, schedule as schedule_cmd, skill,
-    slack as slack_cmd, stack as stack_cmds, tasks as tasks_cmd, tmux as tmux_cmds,
-    trust as trust_cmd, usage as usage_cmd, veranda as veranda_cmd, web,
+    jobs as jobs_cmd, messages as messages_cmd, model as model_cmd, open as open_cmd,
+    productive as productive_cmd, prs as prs_cmd, repos as repos_cmd, restore,
+    schedule as schedule_cmd, skill, slack as slack_cmd, stack as stack_cmds, tasks as tasks_cmd,
+    tmux as tmux_cmds, trust as trust_cmd, usage as usage_cmd, veranda as veranda_cmd, web,
 };
 use fleet::core::config;
 use fleet::core::discovery::Backend;
@@ -347,6 +347,28 @@ enum Commands {
         #[arg(long, value_name = "PID", requires = "expect_start")]
         expect_pid: Option<i64>,
         /// Close only if the session's process started then (with --expect-pid): a list row's `proc_start`
+        #[arg(long, value_name = "PROC_START", requires = "expect_pid")]
+        expect_start: Option<String>,
+    },
+
+    /// Show a session in iTerm2: bring forward the tab or window that shows it, or attach a new tab through iTerm2's tmux integration
+    ///
+    /// Exact targets only, and this Mac only. An iTerm2 session is brought to the front; a tmux
+    /// session already shown in iTerm2 (a plain attach, or the integration's window for its pane)
+    /// has that window brought forward; otherwise a new iTerm2 tab runs `tmux -CC attach` on it
+    /// (a window when none is open, or when the current one is the integration's own). Right
+    /// before iTerm2 is driven, the target must still be the same process in the same place.
+    /// Never closes, hides or detaches anything, and types nothing into the session.
+    Open {
+        /// `id:<session_id>` or `pid:<n>` — exact only, never a fragment
+        target: String,
+        /// One JSON object: `{ ok, host, session_id, pid, harness, backend, tmux_session, how, handle, dry_run }`, or `{ ok: false, host, kind, error, handle }`
+        #[arg(long)]
+        json: bool,
+        /// Open only if the session's process is still this pid (with --expect-start): a list row's `pid`
+        #[arg(long, value_name = "PID", requires = "expect_start")]
+        expect_pid: Option<i64>,
+        /// Open only if the session's process started then (with --expect-pid): a list row's `proc_start`
         #[arg(long, value_name = "PROC_START", requires = "expect_pid")]
         expect_start: Option<String>,
     },
@@ -1813,7 +1835,7 @@ enum Placement {
 
 fn placement(c: &Commands) -> Placement {
     match c {
-        Commands::Trust { .. } | Commands::Diff { .. } => Placement::Here,
+        Commands::Trust { .. } | Commands::Diff { .. } | Commands::Open { .. } => Placement::Here,
         Commands::Tmux { .. } | Commands::Enter { .. } | Commands::Last | Commands::New(_) => {
             Placement::Dispatch(Scope::DefaultHost)
         }
@@ -1868,6 +1890,9 @@ fn refused(e: Error, command: &Commands) -> Error {
         Commands::Spawn { .. } => commands::spawn_json_failure(e, &commands::host_label()),
         Commands::Answer { .. } => commands::json_failure_with(e, answer_cmd::early_failure_fields),
         Commands::Trust { .. } => commands::json_failure_with(e, trust_cmd::early_failure_fields),
+        Commands::Open { .. } => commands::json_failure_with(e, |v| {
+            v["handle"] = serde_json::Value::Null;
+        }),
         _ => commands::json_failure(e),
     }
 }
@@ -2323,6 +2348,27 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 .zip(expect_start)
                 .map(|(pid, start)| close_cmd::Expect { pid, start }),
         })?,
+        Commands::Open {
+            target: session,
+            json,
+            expect_pid,
+            expect_start,
+        } => {
+            // As `trust`: `-H local`, this machine's name or `--local` are here; anything else
+            // is refused, since `open` shows the session on this Mac's screen.
+            let remote = !matches!(
+                target(cli.host.as_deref(), cli.local, Scope::SelfHost),
+                Ok(Target::Local { .. })
+            );
+            open_cmd::run(open_cmd::Opts {
+                target: session,
+                json,
+                expect: expect_pid
+                    .zip(expect_start)
+                    .map(|(pid, start)| open_cmd::Expect { pid, start }),
+                remote,
+            })?;
+        }
         Commands::Model {
             target,
             model,
@@ -2951,6 +2997,7 @@ const JSON_FAILURE_COMMANDS: &[(&str, i32)] = &[
     ("close", 1),
     ("model", 1),
     ("effort", 1),
+    ("open", 2),
 ];
 
 /// The subcommand of [`JSON_FAILURE_COMMANDS`] the command line names with `--json`, read by
@@ -3091,6 +3138,9 @@ fn parse_failure(e: clap::Error) -> ! {
             }
             if cmd == "trust" {
                 trust_cmd::early_failure_fields(&mut v);
+            }
+            if cmd == "open" {
+                v["handle"] = serde_json::Value::Null;
             }
             v
         };

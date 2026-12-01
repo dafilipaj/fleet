@@ -26,7 +26,7 @@ fn list_json_is_valid_array() {
 fn every_json_usage_error_is_the_same_one_object() {
     let env = common::Env::new();
     // (command, the arguments it needs, the exit code its usage errors get)
-    let commands: [(&str, &[&str], i32); 7] = [
+    let commands: [(&str, &[&str], i32); 8] = [
         ("messages", &["pid:1"], 2),
         ("send", &["pid:1", "hello"], 2),
         ("answer", &["pid:1"], 2),
@@ -34,6 +34,7 @@ fn every_json_usage_error_is_the_same_one_object() {
         ("keys", &["pid:1", "Enter"], 2),
         ("close", &["pid:1"], 1),
         ("spawn", &["hi"], 1),
+        ("open", &["pid:1"], 2),
     ];
     for (cmd, needs, code) in commands {
         for bad in ["--bogus", "--bogus=1", "-x", "-xy"] {
@@ -59,6 +60,8 @@ fn every_json_usage_error_is_the_same_one_object() {
                 let want: &[&str] = match cmd {
                     "spawn" => &["error", "host", "kind", "ok", "partial"],
                     "answer" => &["detail", "error", "host", "kind", "ok", "pane"],
+                    // `open`'s failures all carry `handle` (`null`: nothing was created).
+                    "open" => &["error", "handle", "host", "kind", "ok"],
                     _ => &["error", "host", "kind", "ok"],
                 };
                 assert_eq!(keys, want, "{args:?}: {v}");
@@ -1346,9 +1349,14 @@ fn path_only_never_drives_iterm() {
         &["peek", &target, "--json"][..],
         &["send", &target, "hi", "--json"],
         &["keys", &target, "Enter", "--json"],
+        // `open` (C4, C8 of Lookout's contract): refused before any osascript, with its `handle`.
+        &["open", &target, "--json"],
     ] {
         let out = with_ps(&stubs, &env, true).args(args).output().unwrap();
-        json_refusal(&out, "the iTerm backend");
+        let v = json_refusal(&out, "the iTerm backend");
+        if args[0] == "open" {
+            assert_eq!(v["handle"], serde_json::Value::Null, "{v}");
+        }
     }
     assert_eq!(stubs.ran(), "", "osascript ran");
 
@@ -1358,6 +1366,39 @@ fn path_only_never_drives_iterm() {
         .unwrap();
     assert!(out.status.success(), "{}", common::stderr(&out));
     assert!(stubs.ran().starts_with("osascript "), "{}", stubs.ran());
+}
+
+// `open` asks Launch Services whether iTerm2 is installed before any AppleScript to iTerm2 (C4 of
+// Lookout's contract, ITERM-4.1): with none found (the stub answers nothing) it is
+// `iterm_missing`, and that JavaScript lookup was the only osascript it ran.
+#[test]
+fn open_asks_whether_iterm_is_installed_first() {
+    let env = common::Env::new();
+    let stubs = Stubs::new(&env);
+    if !iterm_session(&env) {
+        return;
+    }
+    let out = with_ps(&stubs, &env, false)
+        .args(["open", &format!("id:{ITERM_ID}"), "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", common::stderr(&out));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (&v["kind"], &v["handle"]),
+        (&"iterm_missing".into(), &serde_json::Value::Null),
+        "{v}"
+    );
+    let ran = stubs.ran();
+    let scripts: Vec<&str> = ran
+        .lines()
+        .filter(|l| l.starts_with("osascript "))
+        .collect();
+    assert_eq!(scripts.len(), 1, "{ran}");
+    assert!(
+        scripts[0].starts_with("osascript -l JavaScript -e "),
+        "{ran}"
+    );
 }
 
 // `claude` installed only in `~/.claude/local` (a hard-coded install location) is not there

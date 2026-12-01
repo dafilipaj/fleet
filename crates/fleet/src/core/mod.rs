@@ -24,6 +24,7 @@ pub mod load;
 pub mod lock;
 pub mod model;
 pub mod naming;
+pub mod open;
 pub mod prompt;
 pub mod prompted;
 pub mod prs;

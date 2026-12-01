@@ -14,6 +14,7 @@ pub mod init;
 pub mod jobs;
 pub mod messages;
 pub mod model;
+pub mod open;
 pub mod productive;
 pub mod prs;
 pub mod render;
