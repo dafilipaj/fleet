@@ -9,7 +9,8 @@ use fleet::cli::{
     jobs as jobs_cmd, messages as messages_cmd, model as model_cmd, open as open_cmd,
     productive as productive_cmd, prs as prs_cmd, repos as repos_cmd, restore,
     schedule as schedule_cmd, skill, slack as slack_cmd, stack as stack_cmds, tasks as tasks_cmd,
-    tmux as tmux_cmds, trust as trust_cmd, usage as usage_cmd, veranda as veranda_cmd, web,
+    tmux as tmux_cmds, transcribe as transcribe_cmd, trust as trust_cmd, usage as usage_cmd,
+    veranda as veranda_cmd, web,
 };
 use fleet::core::config;
 use fleet::core::discovery::Backend;
@@ -858,6 +859,29 @@ enum Commands {
     Pr {
         #[command(subcommand)]
         cmd: PrCmd,
+    },
+
+    /// A voice recording to text, through OpenAI's transcription (the web server's voice input,
+    /// for any view on fleet): key $OPENAI_SPEECH_TO_TEXT_API_KEY, else that Keychain item
+    Transcribe {
+        /// The recording: .webm, .ogg, .m4a, .mp4, .mp3 or .wav, at most 25 MB
+        #[arg(required_unless_present = "check")]
+        file: Option<std::path::PathBuf>,
+        /// Words the recording may hold (session name, repo), added to the prompt
+        #[arg(long, conflicts_with = "check")]
+        hint: Option<String>,
+        /// The recording's length as measured, to drop text too long for it
+        #[arg(long, value_name = "MS", conflicts_with = "check")]
+        duration_ms: Option<u64>,
+        /// OpenAI transcription model (default gpt-4o-transcribe)
+        #[arg(long, conflicts_with = "check")]
+        model: Option<String>,
+        /// Only say whether a key is set; sends nothing
+        #[arg(long)]
+        check: bool,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
     },
 
     /// Your open Productive tasks: due soon / overdue, in progress, to do
@@ -1854,6 +1878,7 @@ fn placement(c: &Commands) -> Placement {
         | Commands::Exec { .. }
         | Commands::Ssh { .. }
         | Commands::Done { .. }
+        | Commands::Transcribe { .. }
         | Commands::Probe => Placement::Here,
         _ => Placement::Dispatch(Scope::SelfHost),
     }
@@ -2841,6 +2866,21 @@ set one with: fleet config set hosts.{h}.ssh <alias>"
                 },
             )?,
         },
+        Commands::Transcribe {
+            file,
+            hint,
+            duration_ms,
+            model,
+            check,
+            json,
+        } => transcribe_cmd::run(transcribe_cmd::Opts {
+            file,
+            hint,
+            duration_ms,
+            model,
+            check,
+            json,
+        })?,
         Commands::Tasks {
             json,
             column,
@@ -2998,6 +3038,7 @@ const JSON_FAILURE_COMMANDS: &[(&str, i32)] = &[
     ("model", 1),
     ("effort", 1),
     ("open", 2),
+    ("transcribe", 2),
 ];
 
 /// The subcommand of [`JSON_FAILURE_COMMANDS`] the command line names with `--json`, read by

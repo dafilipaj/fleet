@@ -43,6 +43,9 @@ pub const UNSET: &[&str] = &[
     "FLEET_WEB_BIND",
     "FLEET_WEB_PORT",
     "FLEET_MCP_TOKEN",
+    "FLEET_CURL",
+    "FLEET_OPENAI_API",
+    "OPENAI_SPEECH_TO_TEXT_API_KEY",
 ];
 
 /// One test's world. Every `fleet` it runs ([`Env::cmd`] / [`Env::std_cmd`]) is isolated

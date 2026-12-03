@@ -27,6 +27,7 @@ pub mod stack;
 pub mod switch;
 pub mod tasks;
 pub mod tmux;
+pub mod transcribe;
 pub mod trust;
 pub mod usage;
 pub mod veranda;

@@ -2147,6 +2147,34 @@ A `Status` is `{ id, name, category: "notStarted" | "started" | "closed", positi
 workflow's statuses are in position order, closed ones last. `column` is `closed` only on a task
 `fleet task status` just closed.
 
+## Voice transcription
+
+A voice recording to text through OpenAI's transcription endpoint, with what the web server's
+voice input does (`web/lib/transcribe.mjs`): the same key, the same prompt (Croatian or English in
+Latin script, a coding session's terms, plus a hint), and the same checks that drop text the model
+made up. So any view on fleet can transcribe through the CLI. OpenAI is reached with `curl`; the
+key goes to `curl` on stdin, never on its command line, and is never printed. Key:
+`$OPENAI_SPEECH_TO_TEXT_API_KEY`, else the macOS keychain item whose service is that name. Always
+runs on this machine (`-H` is ignored: the recording is a local file).
+
+| command | does |
+| --- | --- |
+| `fleet transcribe <file> [--hint TEXT] [--duration-ms MS] [--model ID] [--json]` | sends `<file>` (`.webm`, `.ogg`, `.m4a`, `.mp4`, `.mp3` or `.wav` by extension, at most 25 MB; read, never changed) to `POST /v1/audio/transcriptions` with `model` (default `gpt-4o-transcribe`, passed on unchecked), `prompt` and `response_format=json`, 120 s at most. `--hint`: words to expect (session name, repo), added to the prompt on one line, at most 400 characters. `--duration-ms`: the recording's length, for the too-fast check. Prints the text (nothing when empty) |
+| `fleet transcribe --check [--json]` | whether a key is set; sends nothing |
+
+`--json`: `{ ok: true, text, model }`, `text` trimmed; `""` when the recording held no words or
+fleet dropped what came back, and then `dropped` says why: `prompt_echo` (the text came from the
+prompt, not from speech: on silence the model answers with the prompt or prose strung from its
+terms) or `too_fast` (more than three words, at more than six a second of `--duration-ms`). Dropped
+text is never printed. `--check --json`: `{ ok: true, key }`. A failure is `{ ok: false, kind,
+error }` with exit 1 — `kind`: `no_key`, `not_found` (missing or not a regular file),
+`unsupported_audio`, `empty_audio`, `too_large`, `unreachable` (no answer, or no `curl`),
+`timeout`, `rate_limited` (429), `key_refused` (401/403; OpenAI's message is not passed on, it
+quotes part of the key), `rejected` (any other non-2xx, plus `status`; `error` is OpenAI's
+message) or `bad_response` (a 2xx without a string `text`); a usage error with `--json` is
+`{ ok: false, host, kind: "usage", error }`, exit 2. Tests replace `curl` with `$FLEET_CURL` and
+the API's base URL with `$FLEET_OPENAI_API`.
+
 ## Repos
 
 Keep the git checkouts under a few roots fresh, on every machine. A root that is a checkout itself (e.g. `~/work`) is that one repo; the repos inside it need their own root (`~/work/repos`). Fetch, then fast-forward only:

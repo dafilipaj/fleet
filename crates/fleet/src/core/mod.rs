@@ -41,6 +41,7 @@ pub mod tasks;
 pub mod title;
 pub mod tmux;
 pub mod tools;
+pub mod transcribe;
 pub mod transcript;
 pub mod trust;
 pub mod trust_prompt;
