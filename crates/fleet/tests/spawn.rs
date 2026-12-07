@@ -777,6 +777,8 @@ fn a_path_only_spawn_needs_only_sh_on_path() {
 // --- spawn --resume ---------------------------------------------------------
 
 const RESUME_ID: &str = "0b7e3c1a-5d2f-4e6a-9c8b-1f2e3d4c5b6a";
+const OTHER_ID: &str = "1c8f4d2b-6e3a-4f7b-8d9c-2a3b4c5d6e7f";
+const THIRD_ID: &str = "2d9a5e3c-7f4b-4a8c-9e0d-3b4c5d6e7f8a";
 
 // Claude resumes as `<launcher> --resume=<id>` (the id bound to its flag), through the plain
 // spawn's path: the same object plus `resumed`, and no prompt typed.
@@ -843,6 +845,118 @@ fn spawn_resume_starts_codexs_own_resume() {
     assert_eq!(r.agent_argv(), ["resume", "--", RESUME_ID]);
 }
 
+// C1, C2 (Lookout's fleet-spawn-resume-prompt contract): a prompt is the resumed session's
+// next message. Claude takes it after `--`, as a plain spawn does, so a prompt that reads like
+// a flag is still the prompt; quotes, `$`, backticks and newlines arrive byte for byte.
+#[test]
+fn spawn_resume_with_a_prompt_gives_claude_its_next_message() {
+    let Some(r) = Rig::new() else { return };
+    let work = r.s("work");
+    let text = "--help: it's \"quoted\" $HOME `id`\nresume line two\n";
+    let (out, v) = r.spawn_json(&[
+        "--resume",
+        RESUME_ID,
+        "--dir",
+        &work,
+        "--name",
+        "fleet-test-r4",
+        "--",
+        text,
+    ]);
+    assert!(out.status.success(), "{v} / {}", stderr(&out));
+    assert_eq!(v["resumed"], RESUME_ID);
+    assert_eq!(v["prompt_file"], Value::Null, "{v}");
+    let bound = format!("--resume={RESUME_ID}");
+    assert_eq!(
+        r.agent_argv(),
+        [bound.as_str(), "-n", "fleet-test-r4", "--", text]
+    );
+    // Past the typed line's limit it goes through a prompt file, and still arrives whole. (Another
+    // session: the first is held until it registers, and a second resume of it is refused.)
+    let long = format!("{}{text}", "x".repeat(1000));
+    let (out, v) = r.spawn_json(&[
+        "--resume",
+        OTHER_ID,
+        "--dir",
+        &work,
+        "--name",
+        "fleet-test-r5",
+        "--",
+        &long,
+    ]);
+    assert!(out.status.success(), "{v} / {}", stderr(&out));
+    assert!(v["prompt_file"].is_string(), "{v}");
+    let other = format!("--resume={OTHER_ID}");
+    assert_eq!(
+        r.agent_argv(),
+        [other.as_str(), "-n", "fleet-test-r5", "--", long.as_str()]
+    );
+}
+
+// C2: Codex's `resume -- <id>` already ended its options, so the prompt follows the id with no
+// second `--`, which Codex would take as the prompt itself.
+#[test]
+fn spawn_resume_with_a_prompt_gives_codex_its_next_message() {
+    let Some(r) = Rig::new() else { return };
+    r.env.write_config(&serde_json::json!({
+        "version": 1,
+        "harnesses": { "codex": { "command": r.s("bin/agent") } }
+    }));
+    let work = r.s("work");
+    for (id, name, text) in [
+        (RESUME_ID, "fleet-test-r6", "-p yes"),
+        (OTHER_ID, "fleet-test-r7", "resume\nthat"),
+        (THIRD_ID, "fleet-test-r8", "it's \"quoted\", $HOME and `id`"),
+    ] {
+        let (out, v) = r.spawn_json(&[
+            "--resume",
+            id,
+            "--harness",
+            "codex",
+            "--dir",
+            &work,
+            "--name",
+            name,
+            "--",
+            text,
+        ]);
+        assert!(out.status.success(), "{v} / {}", stderr(&out));
+        assert_eq!(v["resumed"], id);
+        assert_eq!(r.agent_argv(), ["resume", "--", id, text]);
+    }
+}
+
+// C1: `-n` prints the resume with its prompt and starts nothing; an empty prompt is none.
+#[test]
+fn spawn_resume_dry_run_shows_the_prompt() {
+    let Some(r) = Rig::new() else { return };
+    let work = r.s("work");
+    let (out, v) = r.spawn_json(&[
+        "-n",
+        "--resume",
+        RESUME_ID,
+        "--dir",
+        &work,
+        "--",
+        "Reply with OK",
+    ]);
+    assert!(out.status.success(), "{v} / {}", stderr(&out));
+    assert_eq!(v["dry_run"], true);
+    let command = v["command"].as_str().unwrap();
+    assert!(
+        command.ends_with(&format!(" --resume={RESUME_ID} -- 'Reply with OK'")),
+        "{command}"
+    );
+    let (out, v) = r.spawn_json(&["-n", "--resume", RESUME_ID, "--dir", &work, ""]);
+    assert!(out.status.success(), "{v} / {}", stderr(&out));
+    let command = v["command"].as_str().unwrap();
+    assert!(
+        command.ends_with(&format!(" --resume={RESUME_ID}")),
+        "{command}"
+    );
+    assert!(r.sessions().is_empty(), "{:?}", r.sessions());
+}
+
 #[test]
 fn spawn_resume_refusals_carry_a_kind_and_start_nothing() {
     let Some(r) = Rig::new() else { return };
@@ -855,8 +969,39 @@ fn spawn_resume_refusals_carry_a_kind_and_start_nothing() {
         assert!(!v["error"].as_str().unwrap().is_empty(), "{v}");
         assert_eq!(v["partial"], Value::Null, "{v}");
     };
-    // A first prompt has no place in a resume.
-    fail(&["--resume", RESUME_ID, "--dir", &work, "hi"], "usage");
+    // A resume carries a prompt, never `--from`, `--ask-done` or `--slack` (C1).
+    fail(
+        &["--resume", RESUME_ID, "--from", "x", "--dir", &work, "hi"],
+        "usage",
+    );
+    fail(
+        &["--resume", RESUME_ID, "--ask-done", "--dir", &work, "hi"],
+        "usage",
+    );
+    // `--slack` with `--json` is clap's own refusal; without it, the resume's.
+    let out = r
+        .cmd()
+        .args([
+            "spawn",
+            "--backend",
+            "tmux",
+            "--resume",
+            RESUME_ID,
+            "--slack",
+            "@someone",
+            "--dir",
+            &work,
+            "hi",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains("--resume cannot be combined with --ask-done or --slack"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(r.sessions().is_empty(), "{:?}", r.sessions());
     // The id is typed into a shell: letters, digits and `-` only, 1-128 of them.
     let long = "a".repeat(129);
     for bad in ["", "abc;touch x", "a b", "$(id)", "abc_def", &long] {

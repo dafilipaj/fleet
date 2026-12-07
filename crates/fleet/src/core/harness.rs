@@ -116,6 +116,12 @@ impl Harness {
         }
     }
 
+    /// Whether [`Self::resume_args`] ends the options with `--`, so that a prompt after the
+    /// session id takes none of its own (`codex resume -- <id> <prompt>`).
+    pub fn resume_ends_options(self) -> bool {
+        matches!(self, Harness::Codex)
+    }
+
     /// Arguments that resume `session_id` (appended to the launcher). The id is bound so the
     /// harness can never read it as a flag: Claude's as `--resume=<id>`, Codex's after `--`
     /// (`codex resume -- <id>`: its positional session id, even one that starts with `-`).

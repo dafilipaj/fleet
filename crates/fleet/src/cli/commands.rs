@@ -1023,6 +1023,7 @@ impl SpawnOpts {
         backend::LaunchOptions {
             effort: self.effort.as_deref(),
             skip_permissions: self.skip_permissions,
+            options_ended: false,
         }
     }
 
@@ -1332,6 +1333,11 @@ fn launch(
     json: bool,
     before_typing: &mut dyn FnMut(&backend::Spawned) -> Result<()>,
 ) -> Result<()> {
+    // Codex's `resume -- <id>` has ended the options already: the prompt follows without another `--`.
+    let options = backend::LaunchOptions {
+        options_ended: resumed.is_some() && opts.harness.resume_ends_options(),
+        ..opts.launch_options()
+    };
     let with_resumed = |mut v: serde_json::Value| {
         if let Some(id) = resumed {
             v["resumed"] = id.into();
@@ -1345,7 +1351,7 @@ fn launch(
             at.name,
             launcher,
             opts.harness,
-            opts.launch_options(),
+            options,
         );
         let backend_kind = backend::spawn_backend(at.backend);
         if json {
@@ -1379,7 +1385,7 @@ fn launch(
         opts.window,
         launcher,
         opts.harness,
-        opts.launch_options(),
+        options,
         before_typing,
     )?;
     if json {
@@ -1528,12 +1534,6 @@ fn resume(
             "--resume and --from cannot be combined",
         ));
     }
-    if prompt.is_some() {
-        return Err(Error::tagged(
-            "usage",
-            "--resume takes no prompt: the session continues where it left off",
-        ));
-    }
     if opts.ask_done || opts.slack.is_some() {
         return Err(Error::tagged(
             "usage",
@@ -1562,6 +1562,8 @@ fn resume(
     }
     let (dir, backend_kind, name) = opts.resolve()?;
     let model = spawn_model(opts)?;
+    // The resumed session's next message, as the harness's own resume takes one (empty: none).
+    let prompt = prompt.unwrap_or_default();
     // Held from the liveness check through the start, so a second fleet cannot pass the
     // check meanwhile; its stamp holds the session after, until it registers.
     let starting = || {
@@ -1611,7 +1613,7 @@ fn resume(
     let Some(held) = held else {
         return launch(
             &at,
-            Prompt::None,
+            Prompt::Inline(&prompt),
             &launcher,
             opts,
             Some(id),
@@ -1628,7 +1630,7 @@ fn resume(
     };
     let out = launch(
         &at,
-        Prompt::None,
+        Prompt::Inline(&prompt),
         &launcher,
         opts,
         Some(id),

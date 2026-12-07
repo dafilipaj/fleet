@@ -576,12 +576,12 @@ enum Commands {
     /// Spawn a new agent session (Claude, Codex or pi) in a fresh tab/pane.
     /// Fresh Claude/Codex sessions accept --effort and --skip-permissions for this run only.
     Spawn {
-        /// Initial prompt (optional; with --from, added after the continue prompt)
+        /// Initial prompt (optional; with --from, added after the continue prompt; with --resume, the session's next message)
         prompt: Option<String>,
         /// Continue this session's work: same host and cwd, its brief's continue prompt first
         #[arg(long, value_name = "SESSION")]
         from: Option<String>,
-        /// Resume this session (its full id) with the harness's own resume, in --dir; no prompt
+        /// Resume this session (its full id) with the harness's own resume, in --dir; a PROMPT is its next message
         #[arg(long, value_name = "SESSION_ID")]
         resume: Option<String>,
         /// Working directory (defaults to the current directory)

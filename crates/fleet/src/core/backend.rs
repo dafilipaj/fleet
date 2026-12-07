@@ -1160,6 +1160,9 @@ fn pi_message(p: &str) -> std::borrow::Cow<'_, str> {
 pub struct LaunchOptions<'a> {
     pub effort: Option<&'a str>,
     pub skip_permissions: bool,
+    /// The launcher already ends its options with `--` (Codex's `resume -- <id>`), so a
+    /// prompt follows it without a second one, which would arrive as the prompt itself.
+    pub options_ended: bool,
 }
 
 fn run_command(prompt: Prompt, name: Option<&str>, launcher: &str, harness: Harness) -> String {
@@ -1190,7 +1193,7 @@ fn run_command_with_options(
     }
     // `--` ends the options, so the prompt is never read as a flag or a subcommand:
     // `codex '--help'` printed help, `codex 'resume'` opened the resume picker.
-    let launcher = if harness.ends_options_at_double_dash() {
+    let launcher = if harness.ends_options_at_double_dash() && !options.options_ended {
         format!("{bare} --")
     } else {
         bare.clone()
@@ -2566,6 +2569,7 @@ mod tests {
             let options = LaunchOptions {
                 effort: Some("high"),
                 skip_permissions: true,
+                options_ended: false,
             };
             for prompt in [
                 Prompt::None,
