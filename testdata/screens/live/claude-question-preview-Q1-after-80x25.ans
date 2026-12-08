@@ -1,0 +1,25 @@
+     [38;5;246mtheir 'to plant this week' list fails. What should happen to it? → Accept [39m
+     [38;5;246mas-is[39m
+     [38;5;246m· Finding 2 [MEDIUM]: the watering refusals for frozen beds have no tests,
+[39m     [38;5;246mthough the notes say they do. What should happen to it? → Reject[39m
+     [38;5;246m· Finding 3 [LOW]: the frost warning repeats the same advice. What should [39m
+     [38;5;246mhappen to it? → Accept as-is[39m
+
+
+
+[38;5;32m⏺[39m I read [38;5;153m[48;5;59mL1-input.json[39m[49m and passed its three questions to AskUserQuestion
+  unchanged. You answered:
+
+  [38;5;111m•[39m [1m[38;5;110m#1 seed view[0m (MEDIUM): Accept as-is.
+  [38;5;111m•[39m [1m[38;5;110m#2 tests[0m (MEDIUM): Reject, so it stays out of the review.
+  [38;5;111m•[39m [1m[38;5;110m#3 hint text[0m (LOW): Accept as-is.
+
+  I did nothing else.
+
+[38;5;246m✻[39m [38;5;246mBrewed for 4s · done 2:41 PM[39m
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────────────────────────
+
+

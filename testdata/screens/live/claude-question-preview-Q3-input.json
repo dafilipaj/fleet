@@ -1,0 +1,4 @@
+{"questions":[
+ {"question":"Which path should the walk take?","header":"Path","multiSelect":false,"options":[{"label":"Along the river","description":"The long way round, past the old mill and the two bridges, with a stop at the bakery that opens early on weekdays."},{"label":"Through the park","description":"Short"}]},
+ {"question":"What should we bring along?","header":"Bring","multiSelect":true,"options":[{"label":"Umbrella","description":"In case"},{"label":"Snacks","description":"Apples"}]}
+]}

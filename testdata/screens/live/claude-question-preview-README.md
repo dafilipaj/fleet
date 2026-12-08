@@ -34,6 +34,11 @@ Claude Code asked to call the tool with an exact input.
 | `M1-initial`, `M1-submit-row`, `M1-review`, `M1-after` | **2.1.332**: one multi-select question, untouched; options 1 and 2 ticked, the cursor on "Submit"; after Enter there, the review (not the answer); after "Submit answers" |
 | `M2-review` | **2.1.332**: two questions, a multi-select one (options 1 and 3, "milk, cold" typed) and a single-select one: the review |
 | `M3-review` | **2.1.332**: one multi-select question, every option and " padded " typed: the review |
+| `Q1-initial`, `Q1-review`, `Q1-after` (200x50); `Q1-initial`, `-q2`, `-q2-down1`, `-q3`, `-review`, `-after` (80x25) | **2.1.339**: three plain questions of the live form's shape (neutral text, headers `#1 …`): each question, the cursor on option 2, the review (by header), after |
+| `Q2-q1-80x25`, `Q2-q1-64x25`, `-q3`, `-q3-next`, `-q4`, `-review`, `-after` | **2.1.339**: four questions with 12-character headers, the third multi-select: the `Ask` row wrapped (`… Dessert pick` / ` Submit` at 80x25 once answered, two lines at 64x25), the multi-select untouched and on "Next" with options 1 and 3 ticked, the review |
+| `Q3-q1`, `-q1-other`, `-q1-typed`, `-q2`, `-q2-other`, `-q2-typed`, `-q2-next`, `-review`, `-after` (80x25) | **2.1.339**: a single-select question with a wrapped description, then a multi-select one: text typed on "Type something else" (wrapped under its row; `a map, "folded"` beside a pick), the review with a wrapped answer |
+| `Q4-initial`, `Q4-down1`, `Q4-after` (80x25) | **2.1.339**: one plain question: `Ask · Door`, no gutter |
+| `Q5-initial`, `-space1`, `-enter3`, `-submit-row`, `-after` (80x25) | **2.1.339**: M1's input: Space and Enter both tick; "Submit" submits it with no review |
 
 Inputs: `A`, `C`, `H2` to `H4`, `N1`, `P1` to `P3` from their recordings. B and G asked A's
 input; D, E and F are derived from A's in the tests, as their prompts on screen show them. H2's recording asked
@@ -48,6 +53,39 @@ or a double quote as a JSON string: `"Ham, cooked (Recommended)", Mushrooms`,
 `"Water, still", "Juice \"fresh\"", "milk, cold"`, `Back\slash, "Both\\here, too", It's; fine`.
 A single-select answer is its label as it is (`By the window, left`). The review has no "Ready
 to submit your answers?" line.
+
+`Q1` to `Q5` were recorded on 2026-12-08 with Claude Code 2.1.339 (80x25 unless the name says
+200x50 or 64x25; `Q2-q1-64x25` is `Q2-q1-80x25`'s form after a resize), each asked the input in
+its `-input.json` (Q5's is M1's). What they show:
+
+- The head is an `Ask` row right under the form's top rule: `Ask · <header>` for a lone question,
+  `Ask  <header>   <header>   Submit` for several, `✔` after an answered header (or one with a
+  box ticked), the active tab in reverse video with a blank on each side (so two or more blanks
+  between tabs in the plain text). A narrow pane wraps it whole tabs at a time, never inside a
+  header (checked at every 4 columns from 80 down to 44). A blank line, then the question; a
+  question that wraps carries the `│ ` gutter.
+- No "Chat about this" row, and no rule over it. The rows are indented two cells: the options,
+  "Type something else", and, multi-select, "Submit" / "Next" (unnumbered) under the last
+  numbered row. Text typed on "Type something else" replaces its label and wraps under it,
+  indented like a description.
+- The footer holds only hints, `·` between them, ending "Esc to cancel": `↑/↓ to navigate ·
+  ←/→ to switch · Enter to select · Esc to cancel`; on "Type something else" `… · Enter to
+  submit · ctrl+g to edit in Vim · …`; multi-select `… · Space to toggle · …`; on "Submit" /
+  "Next" `… · Enter to confirm · …`; at 64 columns `←/→ to switch · Enter to select · Esc to
+  cancel`. A lone question leaves out `←/→ to switch`.
+- The review lists `<header>:  <answer>`, the answers in one column two cells right of the
+  longest header's colon; a long answer wraps onto that column. Multi-select answers join and
+  quote their parts as 2.1.332's do. Then "Submit answers" and "Cancel", no "Review your
+  answers" or "Ready to submit your answers?" line.
+- A lone multi-select question's "Submit" row submits it: no review (as before 2.1.332).
+- `AskUserQuestion` refuses an option's `preview` ("Only an option's label and description are
+  shown here, not previews"): 2.1.339 draws no preview layout.
+
+`claude-permission-2.1.339-80x25.ans` is a permission prompt of the same Claude Code (a `touch`
+in a session started with `--permission-mode default`): its footer is `Tab to amend · ctrl+x r
+to report unwanted prompt · Esc to cancel`, so it never reads as a question form. Edits: above
+its frame's top rule blank, and the scratch folder's path in answer 2 replaced by a placeholder
+path of the same length (`$HOME/Code/project/testdata/scratch/live-captures/fleet-capture`).
 
 Edits: only the blanking above. The first live form (a work question) and its first copy, H1,
 are not here: N1 replaces them.

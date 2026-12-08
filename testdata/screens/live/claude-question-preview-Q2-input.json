@@ -1,0 +1,6 @@
+{"questions":[
+ {"question":"Which soup comes first?","header":"Soup choice!","multiSelect":false,"options":[{"label":"Tomato","description":"Warm and red"},{"label":"Leek","description":"Mild and green"}]},
+ {"question":"Which bread goes with it?","header":"Bread choice","multiSelect":false,"options":[{"label":"Rye","description":"Dark"},{"label":"Spelt","description":"Light"}]},
+ {"question":"Which drinks should we pour?","header":"Drink choice","multiSelect":true,"options":[{"label":"Water","description":"Still"},{"label":"Juice","description":"Apple"},{"label":"Tea","description":"Mint"}]},
+ {"question":"Which dessert ends it?","header":"Dessert pick","multiSelect":false,"options":[{"label":"Pie","description":"Plum"},{"label":"Cake","description":"Lemon"}]}
+]}

@@ -488,7 +488,7 @@ fn question_on_screen(
                 "id": e.id,
                 "questions": qs,
                 "active": active,
-                "untouched": active == 0 && form.untouched(&qs[0]),
+                "untouched": active == 0 && form.untouched(&qs[0]) && !form.tabs_marked(qs),
             }),
             why,
         );
@@ -668,6 +668,18 @@ fn form_at(screen: &str, qs: &[Question], at: &At) -> std::result::Result<(), De
                     Err(detail) => detail,
                 });
             };
+            // Claude Code 2.1.339 lists each answer under its question's header.
+            let by_header: Vec<(String, String)>;
+            let expect = if r.by_header {
+                by_header = qs
+                    .iter()
+                    .zip(expect)
+                    .map(|(q, (_, answer))| (q.header.trim().to_string(), answer.clone()))
+                    .collect();
+                &by_header
+            } else {
+                expect
+            };
             if r.items != *expect
                 || !(r.tabs.is_empty()
                     || (r.tabs.len() == qs.len() && r.tabs.iter().all(|(_, done)| *done)))
@@ -688,10 +700,18 @@ fn form_at(screen: &str, qs: &[Question], at: &At) -> std::result::Result<(), De
         } => {
             let form = prompt::read_form(screen)?;
             let active = form.check(qs).map_err(|(detail, _)| detail)?;
+            // Its top off the screen: another form with the same question could be under it.
+            if !form.head_whole {
+                return Err(Detail::Clipped);
+            }
             if active != *question || form.cursor() != Some(*row) {
                 return Err(Detail::CursorMoved);
             }
-            if !form.tabs.is_empty() && form.tabs.iter().map(|(_, d)| *d).ne(done.iter().copied()) {
+            // A lone question's `Ask · <header>` row (Claude Code 2.1.339) marks nothing
+            // answered: its state is the rows'.
+            let lone_ask = form.ask_row.is_some() && qs.len() == 1;
+            let marks = form.marks(qs).unwrap_or_default();
+            if !lone_ask && !marks.is_empty() && marks.iter().copied().ne(done.iter().copied()) {
                 return Err(Detail::Touched);
             }
             let q = &qs[*question];
@@ -716,8 +736,8 @@ fn form_at(screen: &str, qs: &[Question], at: &At) -> std::result::Result<(), De
             }
             let other = form.rows.get(q.options.len());
             let as_planned = match typed {
-                Some(t) => other.is_some_and(|r| r.label == *t),
-                None => other.is_some_and(|r| r.label.starts_with("Type something")),
+                Some(t) => other.is_some_and(|r| r.typed() == *t),
+                None => other.is_some_and(prompt::FormRow::untyped),
             };
             if as_planned {
                 Ok(())
@@ -854,11 +874,13 @@ fn answer_question(
     for (i, planned) in plan.iter().enumerate() {
         if i > 0 {
             let mut seen = Detail::NoForm;
+            let mut rows_up = false;
             let ok = wait_for(s, SETTLE, |screen| {
                 match form_at(screen, &qs, &planned.at) {
                     Ok(()) => true,
                     Err(detail) => {
                         seen = detail;
+                        rows_up = prompt::shows_form_rows(screen);
                         false
                     }
                 }
@@ -868,7 +890,10 @@ fn answer_question(
                 // A lone multi-select question whose "Submit" row submitted it: this Claude
                 // Code draws no review for it, so nothing is left to press. Whether the
                 // answer landed is `landed`'s to say.
-                if seen == Detail::NoForm && matches!(planned.at, At::Review { if_shown: true, .. })
+                // Rows over form hints still on screen (the form's top cut off): not submitted.
+                if seen == Detail::NoForm
+                    && !rows_up
+                    && matches!(planned.at, At::Review { if_shown: true, .. })
                 {
                     steps.truncate(i);
                     break;
@@ -1217,5 +1242,218 @@ mod tests {
         e[0].multi_select = true;
         let p = plan(&e, json!([{ "options": [1] }]));
         walk(&e, &p, &[("E-initial", 0), ("E-down1", 1)]);
+    }
+
+    // Claude Code 2.1.339 (captures Q1 to Q5): every key of an answer is checked against the
+    // screen it leads to — the `Ask` row's marks (none on a lone question's), the cursor's row,
+    // the boxes, the typed text wrapped under its row — and the last against the review, which
+    // lists each answer under its question's header.
+    #[test]
+    fn q_each_key_of_a_2_1_339_answer_is_checked_against_the_screen() {
+        // Three questions at 80x25: options 1, 3, 1; at 200x50 options 1, 3, 2.
+        let q1 = asked("Q1");
+        let p = plan(
+            &q1,
+            json!([{ "options": [0] }, { "options": [2] }, { "options": [0] }]),
+        );
+        assert_eq!(p.len(), 6);
+        walk(
+            &q1,
+            &p,
+            &[
+                ("Q1-initial-80x25", 0),
+                ("Q1-q2-80x25", 1),
+                ("Q1-q2-down1-80x25", 2),
+                ("Q1-q3-80x25", 4),
+                ("Q1-review-80x25", 5),
+            ],
+        );
+        let wide = plan(
+            &q1,
+            json!([{ "options": [0] }, { "options": [2] }, { "options": [1] }]),
+        );
+        walk(&q1, &wide, &[("Q1-initial", 0), ("Q1-review", 6)]);
+        // The review lists another answer; the form is on another question than planned.
+        assert_eq!(
+            form_at(&captured("Q1-review-80x25"), &q1, &wide[6].at),
+            Err(Detail::Touched)
+        );
+        assert_eq!(
+            form_at(&captured("Q1-q2-80x25"), &q1, &p[0].at),
+            Err(Detail::CursorMoved)
+        );
+        assert_eq!(
+            form_at(&captured("Q1-q2-down1-80x25"), &q1, &p[1].at),
+            Err(Detail::CursorMoved)
+        );
+
+        // Four questions, the third multi-select (options 1 and 3), the tab row wrapped.
+        let q2 = asked("Q2");
+        let p = plan(
+            &q2,
+            json!([{ "options": [0] }, { "options": [1] }, { "options": [0, 2] }, { "options": [1] }]),
+        );
+        assert_eq!(p.len(), 13);
+        walk(
+            &q2,
+            &p,
+            &[
+                ("Q2-q1-80x25", 0),
+                ("Q2-q1-64x25", 0),
+                ("Q2-q3-80x25", 3),
+                ("Q2-q3-next-80x25", 9),
+                ("Q2-q4-80x25", 10),
+                ("Q2-review-80x25", 12),
+            ],
+        );
+        let other = plan(
+            &q2,
+            json!([{ "options": [0] }, { "options": [1] }, { "options": [0] }, { "options": [1] }]),
+        );
+        assert_eq!(
+            form_at(&captured("Q2-q3-next-80x25"), &q2, &other[8].at),
+            Err(Detail::Touched)
+        );
+
+        // Text typed in place of a single-select answer (wrapped under its row), then a
+        // multi-select pick and text.
+        let q3 = asked("Q3");
+        let long = "the hill path, then back by the lake if the weather holds and nobody is too tired by then";
+        let p = plan(
+            &q3,
+            json!([{ "text": long }, { "options": [0], "text": r#"a map, "folded""# }]),
+        );
+        assert_eq!(p.len(), 11);
+        walk(
+            &q3,
+            &p,
+            &[
+                ("Q3-q1-80x25", 0),
+                ("Q3-q1-other-80x25", 2),
+                ("Q3-q1-typed-80x25", 3),
+                ("Q3-q2-80x25", 4),
+                ("Q3-q2-other-80x25", 7),
+                ("Q3-q2-typed-80x25", 8),
+                ("Q3-q2-next-80x25", 9),
+                ("Q3-review-80x25", 10),
+            ],
+        );
+        let shorter = plan(
+            &q3,
+            json!([{ "text": "the hill path" }, { "options": [0] }]),
+        );
+        assert_eq!(
+            form_at(&captured("Q3-q1-typed-80x25"), &q3, &shorter[3].at),
+            Err(Detail::Touched)
+        );
+
+        // A lone single-select question: no review.
+        let q4 = asked("Q4");
+        let p = plan(&q4, json!([{ "options": [1] }]));
+        assert_eq!(p.len(), 2);
+        walk(&q4, &p, &[("Q4-initial-80x25", 0), ("Q4-down1-80x25", 1)]);
+
+        // A lone multi-select question: its `Ask · <header>` row marks nothing, its "Submit"
+        // row submits it — no review, so the review step finds no form and is not taken.
+        let q5 = asked("Q5");
+        let p = plan(&q5, json!([{ "options": [0, 2] }]));
+        assert_eq!(p.len(), 9);
+        walk(
+            &q5,
+            &p,
+            &[
+                ("Q5-initial-80x25", 0),
+                ("Q5-space1-80x25", 1),
+                ("Q5-enter3-80x25", 4),
+                ("Q5-submit-row-80x25", 7),
+            ],
+        );
+        assert!(matches!(p[8].at, At::Review { if_shown: true, .. }));
+        assert_eq!(
+            form_at(&captured("Q5-after-80x25"), &q5, &p[8].at),
+            Err(Detail::NoForm)
+        );
+        let one = plan(&q5, json!([{ "options": [0] }]));
+        assert_eq!(
+            form_at(&captured("Q5-enter3-80x25"), &q5, &one[3].at),
+            Err(Detail::Touched)
+        );
+    }
+
+    // A key goes out only with the form's top on the screen: with the rule and the `Ask` row
+    // cut off, another form with the same question could be under it.
+    #[test]
+    fn q_no_key_goes_out_once_the_forms_top_is_off_the_screen() {
+        let cut =
+            |name: &str, ask: &str| captured(name).replace(&"─".repeat(80), "").replace(ask, "");
+        let q4 = asked("Q4");
+        let p = plan(&q4, json!([{ "options": [1] }]));
+        assert_eq!(
+            form_at(&cut("Q4-down1-80x25", "  Ask · Door"), &q4, &p[1].at),
+            Err(Detail::Clipped)
+        );
+        let q5 = asked("Q5");
+        let p = plan(&q5, json!([{ "options": [0, 2] }]));
+        assert_eq!(
+            form_at(&cut("Q5-enter3-80x25", "  Ask · Toppings"), &q5, &p[4].at),
+            Err(Detail::Clipped)
+        );
+        // Still up after the last key, its top cut off: not taken for a submitted answer.
+        assert!(prompt::shows_form_rows(&cut(
+            "Q5-submit-row-80x25",
+            "  Ask · Toppings"
+        )));
+        assert!(!prompt::shows_form_rows(&captured("Q5-after-80x25")));
+    }
+
+    // The review drops blanks at a line's ends, so an option label with any there reads as
+    // another answer: an answer that ends on the review is refused up front.
+    #[test]
+    fn q_labels_alike_but_for_end_blanks_are_refused_where_a_review_checks() {
+        let qs = normalize_questions(&json!({ "questions": [
+            { "question": "Which door?", "header": "Door", "multiSelect": false,
+              "options": [{ "label": "Blue" }, { "label": "Blue\u{a0}" }] },
+            { "question": "Which bag?", "header": "Bring", "multiSelect": true,
+              "options": [{ "label": "Map" }, { "label": " Map" }, { "label": "Tent" }] }
+        ] }))
+        .unwrap();
+        assert!(validate_answer(&json!([{ "options": [0] }, { "options": [2] }]), &qs).is_err());
+        assert!(validate_answer(&json!([{ "text": "Red" }, { "options": [2] }]), &qs).is_err());
+        assert!(validate_answer(&json!([{ "text": "Red" }]), &qs[..1]).is_ok());
+    }
+
+    // Several questions share one row of headers set apart by blanks; a header that blurs
+    // into its neighbours there, or into an answered one's ✔, is refused up front.
+    #[test]
+    fn q_headers_the_ask_row_cannot_tell_apart_are_refused() {
+        for header in ["Two  words", " Lead", "Trail ", "Done ✔", "Tab\tbed"] {
+            let qs = normalize_questions(&json!({ "questions": [
+                { "question": "Which door?", "header": header, "multiSelect": false,
+                  "options": [{ "label": "Blue" }, { "label": "Red" }] },
+                { "question": "Which bag?", "header": "Bag", "multiSelect": false,
+                  "options": [{ "label": "Map" }, { "label": "Tent" }] }
+            ] }))
+            .unwrap();
+            let answers = json!([{ "options": [0] }, { "options": [1] }]);
+            assert!(validate_answer(&answers, &qs).is_err(), "{header:?}");
+            assert!(
+                validate_answer(&json!([answers[0]]), &qs[..1]).is_ok(),
+                "{header:?}"
+            );
+        }
+    }
+
+    // Text equal to a placeholder would leave the "Type something" row reading as empty.
+    #[test]
+    fn q_typed_text_equal_to_a_placeholder_is_refused() {
+        let qs = asked("Q1");
+        for text in prompt::PLACEHOLDERS {
+            let mut answers = vec![json!({ "options": [0] }); qs.len()];
+            answers[0] = json!({ "text": text });
+            assert!(validate_answer(&json!(answers), &qs).is_err(), "{text}");
+        }
+        let mut answers = vec![json!({ "options": [0] }); qs.len()];
+        answers[0] = json!({ "text": "Type something else, then more" });
+        assert!(validate_answer(&json!(answers), &qs).is_ok());
     }
 }

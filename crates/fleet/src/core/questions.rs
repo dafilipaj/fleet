@@ -290,6 +290,12 @@ pub fn validate_answer(answers: &Value, questions: &[Question]) -> Result<Vec<An
             ));
         }
         let text = raw.trim();
+        // The "Type something" row reads as empty while it shows its placeholder.
+        if crate::core::prompt::PLACEHOLDERS.contains(&text) {
+            return Err(format!(
+                "answers[{i}].text reads as the empty \"Type something\" row — write it another way"
+            ));
+        }
         if text.chars().count() > MAX_ANSWER_TEXT {
             return Err(format!(
                 "answers[{i}].text too long (max {MAX_ANSWER_TEXT})"
@@ -318,9 +324,34 @@ pub fn validate_answer(answers: &Value, questions: &[Question]) -> Result<Vec<An
             text: (!text.is_empty()).then(|| text.to_string()),
         });
     }
+    // Claude Code 2.1.339 heads a form of several questions with one row of their headers,
+    // set apart by blanks: a header with blanks at an end, two in a row or other than a plain
+    // space (a tab draws as several), or ending in the ✔ that marks an answered one, cannot be
+    // told apart there.
+    if questions.len() > 1
+        && let Some(i) = questions.iter().position(|q| {
+            let h = q.header.as_str();
+            h != h.trim()
+                || h.ends_with('✔')
+                || h.contains("  ")
+                || h.chars().any(|c| c.is_whitespace() && c != ' ')
+        })
+    {
+        return Err(format!(
+            "questions[{i}].header: blanks at its ends, two in a row, a tab or a closing ✔ cannot be told apart on the form's row of headers"
+        ));
+    }
     // The review screen is the last check before the answers are submitted: it must tell this
-    // answer from every other one, or it checks nothing.
+    // answer from every other one, or it checks nothing. Its lines are read without their
+    // blanks at the ends: a label with any there reads as another answer.
     if ends_on_review(questions) {
+        for (i, q) in questions.iter().enumerate() {
+            if q.options.iter().any(|o| o.label != o.label.trim()) {
+                return Err(format!(
+                    "answers[{i}]: an option label starts or ends in blanks, which the review screen does not show — it cannot check the answer"
+                ));
+            }
+        }
         for (i, (q, a)) in questions.iter().zip(&out).enumerate() {
             let shown = review_text(q, a);
             if review_readings(q, &shown, a.text.as_deref()) > 1 {

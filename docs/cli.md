@@ -964,6 +964,51 @@ the review screen before the item's `●` (` │ ● …`) and its wrapped lines
 option row, an `→` answer line, "Submit answers" or "Cancel". fleet drops it wherever it shows,
 and joins a review item's wrapped lines to its question with one space.
 
+#### Claude Code 2.1.339's form
+
+Claude Code 2.1.339 redrew the form (captures `Q1` to `Q5` in `testdata/screens/live`). fleet
+reads both forms; what is new:
+
+- **Recognised** by a footer, the screen's last non-empty line, of hints only — `↑/↓ to navigate`,
+  `←/→ to switch`, `Enter to select`, `Enter to submit`, `Enter to confirm`, `Space to toggle`,
+  `ctrl+g to edit in Vim` — at least two, `·` between them, the last `Esc to cancel`. Which hints
+  show depends on the cursor's row and the pane's width — and either a hint only a form shows
+  (`←/→ to switch`, `Enter to select`, `Enter to submit`, `Space to toggle`, `ctrl+g to edit in
+  Vim`) or an `Ask` row under the nearest rule above it. A permission prompt's footer holds
+  others (`Tab to amend · …`), and the bypass-permissions warning's (`Enter to confirm · Esc to
+  cancel`) has no `Ask` row: neither is taken for a form, nor a form for a permission prompt. The
+  rows run from row 1 down to the footer: no "Chat about this"; after the last numbered row a
+  typed answer's wrapped lines (indented, whatever they read — "Submit", a rule) and
+  multi-select's "Submit" / "Next" row, the last line over the footer under a row with a box; no
+  input box or rule drawn from the left edge among them. Exactly the question's rows: its
+  options, "Type something else" and, multi-select, "Submit" / "Next" — one more (another
+  option) is `options`. An older form with an input box between its rows and its footer is no
+  form either.
+- **The head** is an `Ask` row right under the form's top rule: `Ask · <header>` for a lone
+  question, `Ask  <header>   <header>   Submit` for several, `✔` after a header answered (or with a
+  box ticked); a narrow pane wraps it whole tabs at a time and fleet joins its lines. Then a blank
+  line and the question (a `│ ` gutter on one that wraps). The row is read against the question's
+  headers, in order, three blanks after each: another row is `tabs`. A header the row cannot
+  tell apart — blanks at its ends, two in a row, a tab, a closing `✔` — is refused up front for a
+  form of several questions (`answer_invalid`). A lone question's row marks nothing answered, so
+  its state is read from its rows alone. Every key needs the form's top on screen — in the
+  scrollback right above it when the form is taller than the pane, as with the older form: with
+  the rule and the `Ask` row cut off, the answer stops (`clipped`).
+- **Typed text** on "Type something else" replaces the label and wraps under it: compared with
+  its wrapped lines joined by one space. The row is empty only while it reads exactly as a
+  placeholder (`Type something else`, and the older `Type something.` and `Type something`), so
+  text that starts the same way counts as typed, and text equal to one is refused
+  (`answer_invalid`).
+- **The review** lists each answer under its question's header (`<header>:  <answer>`, the
+  answers in one column, a long one wrapped onto it): the answer's last check compares headers
+  and answers, in order, every tab answered, "Submit answers" focused — and on the visible screen,
+  under the form's top rule drawn from the left edge. The review drops blanks at a line's ends, so
+  an option label with any there is refused where a review checks the answer (`answer_invalid`).
+  A lone multi-select question's "Submit" row submits it with no review; an answer whose form
+  still shows its rows over its footer after the last key (its top cut off) is not taken for
+  submitted.
+- 2.1.339's `AskUserQuestion` takes no `preview`, so it draws no preview layout.
+
 **Why a refusal: `detail`.** Every failure object `answer --json` prints carries `detail` and
 `pane` beside `kind` and `error` — also a usage error clap catches and a
 [`FLEET_PATH_ONLY`](#path-only-mode) refusal, reported before `answer` runs (both `null` there). `error` is free text and may quote the screen (a label, a title); `detail` never does —

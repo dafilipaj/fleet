@@ -8,7 +8,7 @@
 //! they never count.
 
 use serde::Serialize;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::core::harness::Harness;
 use crate::core::questions::Question;
@@ -268,12 +268,16 @@ fn live_answers<'a>(lines: &[&'a str], visible_from: usize) -> Option<(usize, Ve
     Some((last, footer))
 }
 
-/// Claude Code's `AskUserQuestion` form (its footer says "Enter to select"), in either layout.
+/// Claude Code's `AskUserQuestion` form (its footer says "Enter to select"), in either layout,
+/// or with Claude Code 2.1.339's footer of hints ([`hint_footer`]; its review screen too).
 pub fn is_question_form(screen: &str) -> bool {
     let (lines, visible_from) = screen_lines(screen);
     preview_footer(&lines).is_some_and(|f| f >= visible_from)
         || live_answers(&lines, visible_from)
             .is_some_and(|(_, footer)| footer.iter().any(|c| c.contains("Enter to select")))
+        || ask_form_footer(&lines, visible_from).is_some_and(|f| {
+            last_row_over(&lines, &literal_lines(screen), visible_from, f).is_some()
+        })
 }
 
 /// The key a Codex answer's label names as its shortcut: `… (y)` → `y`, `… (esc)` → `Escape`.
@@ -319,7 +323,9 @@ pub fn permission_prompt(screen: &str, harness: Harness) -> PromptRead {
     let Some((last, footer)) = live_answers(&lines, visible_from) else {
         return PromptRead::None;
     };
-    if footer.iter().any(|c| c.contains("Enter to select")) {
+    if footer.iter().any(|c| c.contains("Enter to select"))
+        || ask_form_footer(&lines, visible_from).is_some()
+    {
         return PromptRead::None; // an AskUserQuestion form: answered with --question
     }
     let claude = harness == Harness::Claude;
@@ -568,12 +574,37 @@ pub struct FormRow {
     pub cursor: bool,
 }
 
+impl FormRow {
+    /// The "Type something" row with nothing typed in it: its placeholder as each Claude Code
+    /// draws it — `Type something.` (single-select) and `Type something` (multi-select) before
+    /// 2.1.339, `Type something else` since. Text typed there replaces it, so text that starts
+    /// the same way is typed text.
+    pub fn untyped(&self) -> bool {
+        self.description.is_empty() && PLACEHOLDERS.contains(&self.label.as_str())
+    }
+
+    /// The row's text as typed: its label, then the lines it wraps onto (read as its
+    /// description) joined with one space — Claude Code 2.1.339 wraps a long typed answer
+    /// under its row (capture Q3-q1-typed).
+    pub fn typed(&self) -> String {
+        if self.description.is_empty() {
+            self.label.clone()
+        } else {
+            format!("{} {}", self.label, self.description)
+        }
+    }
+}
+
+/// The "Type something" row's placeholders ([`FormRow::untyped`]).
+pub const PLACEHOLDERS: [&str; 3] = ["Type something.", "Type something", "Type something else"];
+
 /// Claude Code's `AskUserQuestion` form as the screen shows it: one tab per question, the
 /// active question and its rows — the options, "Type something", (multi-select) "Submit" /
 /// "Next", "Chat about this" (in the preview layout: the options, then "Chat about this").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Form {
-    /// (header, touched: ☒ — answered, or an option ticked).
+    /// (header, touched: ☒ — answered, or an option ticked; `✔` after the header on the `Ask`
+    /// row).
     pub tabs: Vec<(String, bool)>,
     /// The active question, its wrapped lines joined.
     pub question: String,
@@ -582,6 +613,10 @@ pub struct Form {
     /// when the walk up from row 1 ran off the captured text (the form taller than the pane,
     /// which a fullscreen TUI keeps no scrollback for) or past [`MAX_FORM_HEAD_LINES`].
     pub head_whole: bool,
+    /// The head is Claude Code 2.1.339's `Ask` row ([`ask_row_at`]), its text: a form with no
+    /// "Chat about this" row under its answers, its tabs read against the question's headers
+    /// ([`Form::marks`]).
+    pub ask_row: Option<String>,
     /// How the active question is drawn: each question of a form in its own layout.
     pub layout: Layout,
 }
@@ -590,7 +625,7 @@ pub struct Form {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Layout {
     /// Each option with its description, "Type something", (multi-select) "Submit" / "Next",
-    /// a numbered "Chat about this".
+    /// a numbered "Chat about this" (none under an `Ask` row: Claude Code 2.1.339).
     Plain,
     /// Claude Code 2.1.312's layout for a single-select question whose options have previews
     /// ([`Question::preview_layout`]): the options in a left column, the focused option's
@@ -659,6 +694,177 @@ fn parse_tabs(c: &str) -> Option<Vec<(String, bool)>> {
     (!tabs.is_empty()).then_some(tabs)
 }
 
+/// Claude Code 2.1.339's head at line `at`, right under the form's top rule, up to the blank
+/// line over the question (before `first`, row 1): `Ask · Door` for a lone question, `Ask
+/// Color ✔   Fruits   Submit` for several — a tab per question, `✔` after one answered (or
+/// with a box ticked), at least two blanks between tabs (the active tab is drawn in reverse
+/// video, a blank padding it on each side). A narrow pane wraps the row onto more lines, whole
+/// tabs at a time, never inside a header (captures Q2 at 64 to 80 columns): its lines are
+/// joined with three blanks. The tabs
+/// are split at two or more blanks, so a header holding two blanks (or ending in ` ✔`) reads
+/// wrongly here: matching reads the row against the question's headers ([`ask_marks`]).
+fn ask_row_at(lines: &[&str], at: usize, first: usize) -> Option<AskRow> {
+    let end = (at..first).find(|&i| lines[i].is_empty())?;
+    if end == at {
+        return None;
+    }
+    let row = lines[at..end].join("   ");
+    if let Some(header) = row.strip_prefix("Ask · ") {
+        let tabs = vec![(header.trim().to_string(), false)];
+        return (end == at + 1).then(|| AskRow {
+            tabs,
+            text: row.clone(),
+            end,
+        });
+    }
+    let parts: Vec<&str> = row
+        .strip_prefix("Ask  ")?
+        .split("  ")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let (last, tabs) = parts.split_last()?;
+    if *last != "Submit" || tabs.is_empty() {
+        return None;
+    }
+    let tabs = tabs
+        .iter()
+        .map(|t| match t.strip_suffix(" ✔") {
+            Some(header) => (header.trim_end().to_string(), true),
+            None => (t.to_string(), false),
+        })
+        .collect();
+    Some(AskRow {
+        tabs,
+        text: row,
+        end,
+    })
+}
+
+/// An `Ask` row as [`ask_row_at`] reads it.
+struct AskRow {
+    /// Split at two or more blanks, `✔` read as a mark.
+    tabs: Vec<(String, bool)>,
+    /// Its lines joined with three blanks.
+    text: String,
+    /// The blank line under it, over the question.
+    end: usize,
+}
+
+/// An `Ask` row's text ([`ask_row_at`]) read against `headers`, in order: `Ask · <header>` for
+/// one, else `Ask  ` then each header with ` ✔` after it or not, three blanks after each, then
+/// `Submit`. Which are marked answered; `None` when the row is not these headers'.
+fn ask_marks(row: &str, headers: &[&str]) -> Option<Vec<bool>> {
+    if let [header] = headers {
+        return (row.strip_prefix("Ask · ") == Some(*header)).then(|| vec![false]);
+    }
+    let mut rest = row.strip_prefix("Ask  ")?;
+    let mut marks = Vec::new();
+    for header in headers {
+        rest = rest.strip_prefix(*header)?;
+        let marked = rest.starts_with(" ✔   ");
+        if marked {
+            rest = &rest[" ✔".len()..];
+        }
+        marks.push(marked);
+        rest = rest.strip_prefix("   ")?;
+    }
+    (rest == "Submit").then_some(marks)
+}
+
+/// The hints Claude Code 2.1.339 puts in a question form's footer, as many as the pane's width
+/// and the cursor's row call for.
+const FORM_HINTS: [&str; 8] = [
+    "↑/↓ to navigate",
+    "←/→ to switch",
+    "Enter to select",
+    "Enter to submit",
+    "Enter to confirm",
+    "Space to toggle",
+    "ctrl+g to edit in Vim",
+    "Esc to cancel",
+];
+
+/// Claude Code 2.1.339's question form (and review screen) footer: hints only, `·` between
+/// them, the last "Esc to cancel" — `↑/↓ to navigate · ←/→ to switch · Enter to select · Esc
+/// to cancel`; on the "Type something else" row `… · Enter to submit · ctrl+g to edit in Vim ·
+/// …`, on a multi-select one `… · Space to toggle · …`, on its "Submit" / "Next" row `… · Enter
+/// to confirm · …`; a narrow pane leaves hints out (`←/→ to switch · Enter to select · Esc to
+/// cancel` at 64 columns). Its index, when it is the screen's last non-empty line, visible.
+/// Never "Esc to cancel" alone: the second line of a longer footer wrapped at 80 columns
+/// (Claude Code 2.1.312's preview layout, capture P2). A permission prompt's footer holds
+/// other hints (2.1.339: `Tab to amend · ctrl+x r to report unwanted prompt · Esc to cancel`).
+fn hint_footer(lines: &[&str], visible_from: usize) -> Option<usize> {
+    let i = lines.iter().rposition(|c| !c.is_empty())?;
+    let hints: Vec<&str> = lines[i].split(" · ").map(str::trim).collect();
+    (i >= visible_from
+        && hints.len() >= 2
+        && hints.last() == Some(&"Esc to cancel")
+        && hints.iter().all(|h| FORM_HINTS.contains(h)))
+    .then_some(i)
+}
+
+/// [`hint_footer`], when it is a question form's or its review's: it holds a hint only a
+/// question form shows, or the nearest solid rule above it tops an `Ask` row. Never Claude
+/// Code's bypass-permissions warning (`Enter to confirm · Esc to cancel`, no `Ask` row) nor
+/// another confirmation dialog, which are read as permission prompts.
+fn ask_form_footer(lines: &[&str], visible_from: usize) -> Option<usize> {
+    const QUESTION_ONLY: [&str; 5] = [
+        "←/→ to switch",
+        "Enter to select",
+        "Enter to submit",
+        "Space to toggle",
+        "ctrl+g to edit in Vim",
+    ];
+    let footer = hint_footer(lines, visible_from)?;
+    let own = lines[footer]
+        .split(" · ")
+        .any(|h| QUESTION_ONLY.contains(&h.trim()));
+    let under_ask = || {
+        (footer.saturating_sub(MAX_FORM_HEAD_LINES * 4)..footer)
+            .rev()
+            .find(|&i| is_solid_rule(lines[i]))
+            .and_then(|rule| lines.get(rule + 1))
+            .is_some_and(|c| c.starts_with("Ask  ") || c.starts_with("Ask · "))
+    };
+    (own || under_ask()).then_some(footer)
+}
+
+/// The last numbered row of a form whose screen ends in [`hint_footer`] `footer`, if the rows
+/// run down to it: between them only a typed answer's or a description's wrapped lines
+/// (indented, whatever they read), "Submit" / "Next" and blank lines — no input box, no rule
+/// drawn from the left edge (an input box's, under the rows) — at most
+/// [`MAX_FORM_HEAD_LINES`] lines. `drawn`: the same lines as drawn ([`literal_lines`]).
+fn last_row_over(
+    lines: &[&str],
+    drawn: &[&str],
+    visible_from: usize,
+    footer: usize,
+) -> Option<usize> {
+    let last = (0..footer)
+        .rev()
+        .find(|&i| option_line(lines[i]).is_some())?;
+    (last >= visible_from
+        && footer - last <= MAX_FORM_HEAD_LINES
+        && !(last + 1..footer).any(|i| is_composer(lines[i]) || edge_rule(lines[i], drawn[i])))
+    .then_some(last)
+}
+
+/// A rule drawn from the left edge (`c` the line's content, `drawn` the line as drawn): a
+/// frame's or an input box's, never a wrapped line of text indented under a row.
+fn edge_rule(c: &str, drawn: &str) -> bool {
+    is_rule(c) && !drawn.starts_with(' ')
+}
+
+/// The screen ends in rows over a footer of form hints ([`hint_footer`]) — a question form's,
+/// even one whose top is off the screen and that [`read_form`] cannot read.
+pub fn shows_form_rows(screen: &str) -> bool {
+    let (lines, visible_from) = screen_lines(screen);
+    let drawn = literal_lines(screen);
+    hint_footer(&lines, visible_from)
+        .is_some_and(|f| last_row_over(&lines, &drawn, visible_from, f).is_some())
+}
+
 /// The question form the screen ends in, if any.
 pub fn parse_form(screen: &str) -> Option<Form> {
     read_form(screen).ok()
@@ -675,12 +881,28 @@ pub fn read_form(screen: &str) -> Result<Form, Detail> {
         return form;
     }
     let (lines, visible_from) = screen_lines(screen);
-    let (last, footer) = live_answers(&lines, visible_from).ok_or(Detail::NoForm)?;
-    if !footer.iter().any(|c| c.contains("Enter to select")) {
-        return Err(Detail::NoForm);
-    }
-    // Up from the last numbered row ("Chat about this") to row 1, over descriptions, the
-    // Submit/Next row and the rule before "Chat about this".
+    let drawn = literal_lines(screen);
+    // Where the rows end: Claude Code 2.1.339's footer, the screen's last line, under them —
+    // a typed answer wrapped under its row and multi-select's "Submit" / "Next" row come after
+    // the last numbered row there — or, before it, the last numbered row ("Chat about this")
+    // over a footer holding "Enter to select" (and no rule: an input box's).
+    let (last, end) = match ask_form_footer(&lines, visible_from) {
+        Some(footer) => (
+            last_row_over(&lines, &drawn, visible_from, footer).ok_or(Detail::NoForm)?,
+            footer,
+        ),
+        None => {
+            let (last, footer) = live_answers(&lines, visible_from).ok_or(Detail::NoForm)?;
+            if !footer.iter().any(|c| c.contains("Enter to select"))
+                || footer.iter().any(|c| is_rule(c))
+            {
+                return Err(Detail::NoForm);
+            }
+            (last, last + 1)
+        }
+    };
+    // Up from the last numbered row to row 1, over descriptions, the Submit/Next row and the
+    // rule before "Chat about this".
     let mut first = None;
     let mut expect = option_line(lines[last]).ok_or(Detail::NoForm)?.1;
     for i in (0..=last).rev() {
@@ -699,12 +921,30 @@ pub fn read_form(screen: &str) -> Result<Form, Detail> {
         }
     }
     let first = first.ok_or(Detail::Clipped)?;
-    let (tabs, question, head_whole) = read_head(&lines, first);
+    let head = read_head(&lines, first);
+    // Rows past the last numbered one only under an `Ask` row: an older form's end at
+    // "Chat about this".
+    let end = if head.ask_row.is_some() {
+        end
+    } else {
+        last + 1
+    };
+    // Under an `Ask` row "Submit" / "Next" is multi-select's last row, right over the footer:
+    // a typed answer's wrapped line reading so is the answer's.
+    let tail = (first..end).rev().find(|&i| !lines[i].is_empty());
     let mut rows: Vec<FormRow> = Vec::new();
-    for c in &lines[first..=last] {
-        if c.is_empty() || is_rule(c) {
+    for i in first..end {
+        let c = lines[i];
+        if c.is_empty() || edge_rule(c, drawn[i]) {
             continue;
         }
+        let control = head.ask_row.is_none()
+            || (Some(i) == tail
+                && rows
+                    .iter()
+                    .rev()
+                    .find(|r| r.n.is_some())
+                    .is_some_and(|r| r.checked.is_some()));
         if let Some((cursor, n, label)) = option_line(c) {
             let (checked, label) = checkbox(label);
             rows.push(FormRow {
@@ -714,7 +954,7 @@ pub fn read_form(screen: &str) -> Result<Form, Detail> {
                 description: String::new(),
                 cursor,
             });
-        } else if let Some(cursor) = unnumbered_row(c) {
+        } else if let Some(cursor) = unnumbered_row(c).filter(|_| control) {
             let label = c.trim_start_matches(MARKERS).trim().to_string();
             rows.push(FormRow {
                 n: None,
@@ -731,40 +971,65 @@ pub fn read_form(screen: &str) -> Result<Form, Detail> {
         }
     }
     Ok(Form {
-        tabs,
-        question,
+        tabs: head.tabs,
+        question: head.question,
         rows,
-        head_whole,
+        head_whole: head.whole,
+        ask_row: head.ask_row,
         layout: Layout::Plain,
     })
 }
 
+/// What [`read_head`] read above a form's row 1.
+struct Head {
+    tabs: Vec<(String, bool)>,
+    /// The question's lines joined.
+    question: String,
+    /// Read up to the form's top ([`Form::head_whole`]).
+    whole: bool,
+    /// The top's `Ask` row ([`Form::ask_row`]).
+    ask_row: Option<String>,
+}
+
 /// A form's head above its row 1 (`first`): the tabs line and the question, up to the form's
-/// top rule or tab bar — (tabs, the question's lines joined, read up to the top). A question
-/// longer than 80 characters carries a `│ ` gutter on every line (Claude Code 2.1.312, in
-/// either layout; captures N1, H2–H4): [`content`] drops it with the frame.
-fn read_head(lines: &[&str], first: usize) -> (Vec<(String, bool)>, String, bool) {
+/// top rule or tab bar. Under the rule may be Claude Code 2.1.339's `Ask` row, then a blank
+/// line, then the question ([`ask_row_at`]). A question longer than 80 characters (Claude Code
+/// 2.1.312, in either layout; captures N1, H2–H4), or one that wraps (2.1.339, captures Q1),
+/// carries a `│ ` gutter on every line: [`content`] drops it with the frame.
+fn read_head(lines: &[&str], first: usize) -> Head {
     let floor = first.saturating_sub(MAX_FORM_HEAD_LINES);
     let mut tabs = Vec::new();
-    let mut question = Vec::new();
-    let mut head_whole = false;
+    // The first line of the question, when the head was read up to its top.
+    let mut top = None;
+    let mut ask_row = None;
     for j in (floor..first).rev() {
         let c = lines[j];
         if is_solid_rule(c) {
-            head_whole = true;
+            top = Some(j + 1);
+            if let Some(row) = ask_row_at(lines, j + 1, first) {
+                tabs = row.tabs;
+                ask_row = Some(row.text);
+                top = Some(row.end);
+            }
             break;
         }
         if let Some(t) = parse_tabs(c) {
             tabs = t;
-            head_whole = true;
+            top = Some(j + 1);
             break;
         }
-        if !c.is_empty() {
-            question.push(c);
-        }
     }
-    question.reverse();
-    (tabs, squash(&question.join(" ")), head_whole)
+    let question: Vec<&str> = lines[top.unwrap_or(floor)..first]
+        .iter()
+        .copied()
+        .filter(|c| !c.is_empty())
+        .collect();
+    Head {
+        tabs,
+        question: squash(&question.join(" ")),
+        whole: top.is_some(),
+        ask_row,
+    }
 }
 
 // ------------------------------------------------------------------ the preview layout
@@ -956,12 +1221,13 @@ fn walk_preview_form(lines: &[&str], drawn: &[&str], footer: usize) -> Result<Fo
         description: String::new(),
         cursor: chat_cursor,
     });
-    let (tabs, question, head_whole) = read_head(lines, first);
+    let head = read_head(lines, first);
     Ok(Form {
-        tabs,
-        question,
+        tabs: head.tabs,
+        question: head.question,
         rows,
-        head_whole,
+        head_whole: head.whole,
+        ask_row: head.ask_row,
         layout: Layout::Preview {
             column,
             notes,
@@ -993,7 +1259,14 @@ impl Form {
         let head = |d: Detail| {
             if self.head_whole { d } else { Detail::Clipped }
         };
-        if !self.tabs.is_empty() {
+        if let Some(row) = &self.ask_row {
+            if self.marks(questions).is_none() {
+                return Err((
+                    Detail::Tabs,
+                    format!("the form's tabs ({row}) are not this question's"),
+                ));
+            }
+        } else if !self.tabs.is_empty() {
             let headers: Vec<&str> = self.tabs.iter().map(|(h, _)| h.as_str()).collect();
             let want: Vec<&str> = questions.iter().map(|q| q.header.trim()).collect();
             if headers.len() != want.len()
@@ -1039,7 +1312,17 @@ impl Form {
             ));
         }
         let k = q.options.len();
-        if self.rows.len() < k + 2 {
+        // The rows the question takes: its options, "Type something", then, under an `Ask`
+        // row (Claude Code 2.1.339), multi-select's "Submit" / "Next" and nothing more; before,
+        // at least "Chat about this" (multi-select: "Submit" / "Next" first).
+        let need = match self.ask_row {
+            Some(_) => k + 1 + usize::from(q.multi_select),
+            None => k + 2,
+        };
+        if self.ask_row.is_some() && self.rows.len() > need {
+            return Err((Detail::Options, "the form has other answers".into()));
+        }
+        if self.rows.len() < need {
             // The question's first options and nothing after them: a list drawn a window at
             // a time, the rest out of it.
             let numbered: Vec<&FormRow> = self.rows.iter().filter(|r| r.n.is_some()).collect();
@@ -1048,13 +1331,14 @@ impl Form {
                     .iter()
                     .zip(&q.options)
                     .all(|(r, o)| squash(&r.label) == squash(&o.label));
+            // A head not read up to its top may be a 2.1.339 form's, which has fewer rows.
             return Err(if cut {
                 (
                     Detail::Clipped,
                     "the form shows only some of its answers".into(),
                 )
             } else {
-                (Detail::Options, "the form has other answers".into())
+                (head(Detail::Options), "the form has other answers".into())
             });
         }
         for (row, opt) in self.rows.iter().zip(&q.options) {
@@ -1088,9 +1372,27 @@ impl Form {
     }
 
     /// Nothing done to it yet: every tab unanswered, no box ticked, nothing typed, the cursor
-    /// on the first answer.
+    /// on the first answer. An `Ask` row's tabs are read against all the questions: see
+    /// [`Form::tabs_marked`].
     pub fn untouched(&self, q: &Question) -> bool {
         self.fresh(q).is_ok()
+    }
+
+    /// Which tabs are marked answered, read against `questions`' headers: an `Ask` row's by
+    /// [`ask_marks`] (`None` when the row is not these headers'), a tab bar's as read.
+    pub fn marks(&self, questions: &[Question]) -> Option<Vec<bool>> {
+        match &self.ask_row {
+            Some(row) => {
+                let headers: Vec<&str> = questions.iter().map(|q| q.header.trim()).collect();
+                ask_marks(row, &headers)
+            }
+            None => Some(self.tabs.iter().map(|(_, marked)| *marked).collect()),
+        }
+    }
+
+    /// A tab is marked answered (or has a box ticked), read against `questions`.
+    pub fn tabs_marked(&self, questions: &[Question]) -> bool {
+        self.marks(questions).is_some_and(|m| m.contains(&true))
     }
 
     /// The preview layout's part of [`Form::check`] for the active question `q`: a question
@@ -1143,14 +1445,10 @@ impl Form {
             };
         }
         let k = q.options.len();
-        let typed = !self
-            .rows
-            .get(k)
-            .is_some_and(|r| r.label.starts_with("Type something"));
-        if typed
-            || self.tabs.iter().any(|(_, touched)| *touched)
-            || self.rows.iter().any(|r| r.checked == Some(true))
-        {
+        let typed = !self.rows.get(k).is_some_and(FormRow::untyped);
+        // An `Ask` row's marks need the headers: [`Form::ready`] reads them.
+        let marked = self.ask_row.is_none() && self.tabs.iter().any(|(_, touched)| *touched);
+        if typed || marked || self.rows.iter().any(|r| r.checked == Some(true)) {
             return Err(Detail::Touched);
         }
         if self.cursor() != Some(0) {
@@ -1171,6 +1469,9 @@ impl Form {
             ));
         }
         const TOUCHED: &str = "the form has been touched (moved, ticked, typed or answered)";
+        if self.tabs_marked(questions) {
+            return Err((Detail::Touched, TOUCHED.into()));
+        }
         self.fresh(&questions[active])
             .map_err(|d| (d, TOUCHED.into()))?;
         if active != 0 {
@@ -1201,8 +1502,13 @@ pub fn screen_shows_question(screen: &str, questions: &[Question]) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Review {
     pub tabs: Vec<(String, bool)>,
+    /// (the question, its answer) — or, with [`Review::by_header`], (the question's header,
+    /// its answer).
     pub items: Vec<(String, String)>,
     pub submit_focused: bool,
+    /// Claude Code 2.1.339's review ([`parse_ask_review`]): each answer under its question's
+    /// header, not its text.
+    pub by_header: bool,
 }
 
 /// The review screen the screen ends in, if any.
@@ -1225,6 +1531,11 @@ pub struct Review {
 /// answer's are. It never stands before a `→` answer line, "Submit answers" or "Cancel".
 pub fn parse_review(screen: &str) -> Option<Review> {
     let (lines, visible_from) = screen_lines(screen);
+    if let Some(r) = ask_form_footer(&lines, visible_from)
+        .and_then(|footer| parse_ask_review(screen, &lines, visible_from, footer))
+    {
+        return Some(r);
+    }
     let (last, _) = live_answers(&lines, visible_from)?;
     let submit = (0..=last)
         .rev()
@@ -1278,6 +1589,85 @@ pub fn parse_review(screen: &str) -> Option<Review> {
         tabs,
         items,
         submit_focused: option_line(lines[submit]).is_some_and(|(cur, _, _)| cur),
+        by_header: false,
+    })
+}
+
+/// Claude Code 2.1.339's review screen, over its [`hint_footer`] `footer`: the `Ask` row, every
+/// tab answered, then each answer under its question's header, the answers in one column two
+/// cells right of the longest header's colon; an answer too long for the pane wraps onto lines
+/// starting at that column (joined with one space). Then "Submit answers" and "Cancel".
+///
+/// ```text
+///   Ask  Path ✔   Bring ✔   Submit
+///
+///   Path:   the hill path, then back by the lake if the weather holds and nobody
+///           is too tired by then
+///   Bring:  Umbrella, "a map, \"folded\""
+///
+///   ❯ 1. Submit answers
+///     2. Cancel
+///
+///   ↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel
+/// ```
+///
+/// The items are read against the `Ask` row's headers, in order, at the drawn indentation
+/// ([`literal_lines`]): an answer is what follows its header's colon and padding, as it is.
+/// "Submit answers" and "Cancel" must be on the visible screen, and the form's top rule drawn
+/// from the left edge (a wrapped answer that reads like a rule is indented).
+fn parse_ask_review(
+    screen: &str,
+    lines: &[&str],
+    visible_from: usize,
+    footer: usize,
+) -> Option<Review> {
+    let filled = |below: usize| (0..below).rev().find(|&i| !lines[i].is_empty());
+    let cancel = filled(footer)?;
+    if option_line(lines[cancel]).map(|(_, n, l)| (n, l)) != Some((2, "Cancel")) {
+        return None;
+    }
+    let submit = filled(cancel)?;
+    let (focused, n, label) = option_line(lines[submit])?;
+    if (n, label) != (1, "Submit answers") || submit < visible_from {
+        return None;
+    }
+    let drawn = literal_lines(screen);
+    let rule = (submit.saturating_sub(MAX_FORM_HEAD_LINES * 4)..submit)
+        .rev()
+        .find(|&i| drawn[i].starts_with('─') && is_solid_rule(lines[i]))?;
+    let AskRow { tabs, end, .. } = ask_row_at(lines, rule + 1, submit)?;
+    let indent = |l: &str| l.len() - l.trim_start_matches(' ').len();
+    let left = indent(drawn[rule + 1]);
+    let widest = tabs.iter().map(|(h, _)| h.width()).max()?;
+    let column = " ".repeat(left + widest + 3);
+    let mut headers = tabs.iter().map(|(h, _)| h);
+    let mut items: Vec<(String, String)> = Vec::new();
+    for l in &drawn[end..submit] {
+        if l.trim().is_empty() {
+            continue;
+        }
+        if let Some(rest) = l.strip_prefix(column.as_str()) {
+            // A wrapped answer's next line.
+            let item = items.last_mut()?;
+            item.1.push(' ');
+            item.1.push_str(rest);
+            continue;
+        }
+        if indent(l) != left {
+            return None;
+        }
+        let header = headers.next()?;
+        let answer = l[left..]
+            .strip_prefix(header.as_str())?
+            .strip_prefix(':')?
+            .strip_prefix(" ".repeat(widest - header.width() + 2).as_str())?;
+        items.push((header.clone(), answer.to_string()));
+    }
+    Some(Review {
+        tabs,
+        items,
+        submit_focused: focused,
+        by_header: true,
     })
 }
 
@@ -3156,6 +3546,396 @@ Ready to submit your answers?
         assert_eq!(
             r.items[0].1,
             r#"Back\slash, "Both\\here, too", It's; fine, Plain,  padded"#
+        );
+    }
+
+    // --- Claude Code 2.1.339's form: the `Ask` row, no "Chat about this", a footer of hints --
+    //
+    // Captures Q1 to Q5 (2026-12-08, 80x25 unless the name says otherwise; see
+    // claude-question-preview-README.md).
+
+    /// (screen, its questions, the active question, the cursor's row, the tabs' marks, the
+    /// ticked rows).
+    type AskScreen = (
+        &'static str,
+        &'static str,
+        usize,
+        usize,
+        &'static [bool],
+        &'static [usize],
+    );
+
+    const ASK_SCREENS: [AskScreen; 23] = [
+        ("Q1-initial", "Q1", 0, 0, &[false, false, false], &[]),
+        ("Q1-initial-80x25", "Q1", 0, 0, &[false, false, false], &[]),
+        ("Q1-q2-80x25", "Q1", 1, 0, &[true, false, false], &[]),
+        ("Q1-q2-down1-80x25", "Q1", 1, 1, &[true, false, false], &[]),
+        ("Q1-q3-80x25", "Q1", 2, 0, &[true, true, false], &[]),
+        ("Q2-q1-80x25", "Q2", 0, 0, &[false; 4], &[]),
+        ("Q2-q1-64x25", "Q2", 0, 0, &[false; 4], &[]),
+        ("Q2-q3-80x25", "Q2", 2, 0, &[true, true, false, false], &[]),
+        (
+            "Q2-q3-next-80x25",
+            "Q2",
+            2,
+            4,
+            &[true, true, true, false],
+            &[0, 2],
+        ),
+        ("Q2-q4-80x25", "Q2", 3, 0, &[true, true, true, false], &[]),
+        ("Q3-q1-80x25", "Q3", 0, 0, &[false, false], &[]),
+        ("Q3-q1-other-80x25", "Q3", 0, 2, &[false, false], &[]),
+        ("Q3-q1-typed-80x25", "Q3", 0, 2, &[false, false], &[]),
+        ("Q3-q2-80x25", "Q3", 1, 0, &[true, false], &[]),
+        ("Q3-q2-other-80x25", "Q3", 1, 2, &[true, true], &[0]),
+        ("Q3-q2-typed-80x25", "Q3", 1, 2, &[true, true], &[0, 2]),
+        ("Q3-q2-next-80x25", "Q3", 1, 3, &[true, true], &[0, 2]),
+        ("Q4-initial-80x25", "Q4", 0, 0, &[false], &[]),
+        ("Q4-down1-80x25", "Q4", 0, 1, &[false], &[]),
+        ("Q5-initial-80x25", "Q5", 0, 0, &[false], &[]),
+        ("Q5-space1-80x25", "Q5", 0, 0, &[false], &[0]),
+        ("Q5-enter3-80x25", "Q5", 0, 2, &[false], &[0, 2]),
+        ("Q5-submit-row-80x25", "Q5", 0, 5, &[false], &[0, 2]),
+    ];
+
+    // Every 2.1.339 form screen is read whole and matched: the `Ask` row's headers and marks (a
+    // lone question's `Ask · <header>`, a row wrapped at 64 columns), the question (a `│ `
+    // gutter on a wrapped one), the options with their wrapped descriptions, "Type something
+    // else" (or the text typed there, wrapped), multi-select's boxes and "Submit" / "Next" under
+    // the last numbered row, the cursor on any of them — and no "Chat about this".
+    #[test]
+    fn q_every_recorded_2_1_339_form_is_read_and_matched() {
+        for (name, set, active, cursor, marks, ticked) in &ASK_SCREENS {
+            let screen = captured(name);
+            let qs = asked(set);
+            let f = read_form(&screen).unwrap_or_else(|d| panic!("{name}: {d:?}"));
+            assert!(f.ask_row.is_some() && f.head_whole, "{name}");
+            assert_eq!(f.check(&qs), Ok(*active), "{name}");
+            assert_eq!(f.cursor(), Some(*cursor), "{name}");
+            let headers: Vec<&str> = qs.iter().map(|q| q.header.as_str()).collect();
+            assert_eq!(
+                f.tabs,
+                headers
+                    .iter()
+                    .zip(*marks)
+                    .map(|(h, m)| (h.to_string(), *m))
+                    .collect::<Vec<_>>(),
+                "{name}"
+            );
+            assert_eq!(f.ticked(), *ticked, "{name}");
+            let q = &qs[*active];
+            assert_eq!(f.question, squash(&q.question), "{name}");
+            assert!(
+                f.rows.iter().all(|r| r.label != "Chat about this"),
+                "{name}"
+            );
+            assert_eq!(
+                f.rows.len(),
+                q.options.len() + 1 + usize::from(q.multi_select),
+                "{name}"
+            );
+            assert!(is_question_form(&screen), "{name}");
+            assert!(
+                screen_shows_question(&screen, &qs) == f.ready(&qs).is_ok(),
+                "{name}"
+            );
+            assert_eq!(
+                permission_prompt(&screen, Harness::Claude),
+                PromptRead::None,
+                "{name}"
+            );
+            assert!(parse_review(&screen).is_none(), "{name}");
+        }
+        // Typed text wraps under its row; a description wraps the same way.
+        let typed = read_form(&captured("Q3-q1-typed-80x25")).unwrap();
+        assert_eq!(
+            typed.rows[2].typed(),
+            "the hill path, then back by the lake if the weather holds and nobody is too tired by then"
+        );
+        assert_eq!(
+            read_form(&captured("Q3-q2-typed-80x25")).unwrap().rows[2].typed(),
+            r#"a map, "folded""#
+        );
+        assert!(
+            read_form(&captured("Q3-q1-80x25")).unwrap().rows[0]
+                .description
+                .ends_with("with a stop at the bakery that opens early on weekdays.")
+        );
+    }
+
+    // Untouched means on its first question, the cursor on option 1, nothing ticked or typed,
+    // no tab answered: those screens can be answered, the others not, each with its reason.
+    #[test]
+    fn q_only_an_untouched_2_1_339_form_is_ready() {
+        for name in [
+            "Q1-initial",
+            "Q1-initial-80x25",
+            "Q2-q1-80x25",
+            "Q2-q1-64x25",
+            "Q3-q1-80x25",
+            "Q4-initial-80x25",
+            "Q5-initial-80x25",
+        ] {
+            let set = name.split('-').next().unwrap();
+            let f = read_form(&captured(name)).unwrap();
+            assert_eq!(f.ready(&asked(set)), Ok(()), "{name}");
+        }
+        let why = |name: &str| {
+            let set = name.split('-').next().unwrap();
+            read_form(&captured(name))
+                .unwrap()
+                .ready(&asked(set))
+                .map_err(|(d, _)| d)
+        };
+        assert_eq!(why("Q1-q2-80x25"), Err(Detail::Touched));
+        assert_eq!(why("Q4-down1-80x25"), Err(Detail::CursorMoved));
+        assert_eq!(why("Q3-q1-other-80x25"), Err(Detail::CursorMoved));
+        assert_eq!(why("Q3-q1-typed-80x25"), Err(Detail::Touched));
+        assert_eq!(why("Q5-space1-80x25"), Err(Detail::Touched));
+        // Another question's form: its tabs (several) or its lone header.
+        let f = read_form(&captured("Q1-initial-80x25")).unwrap();
+        assert_eq!(f.check(&asked("Q2")).map_err(|(d, _)| d), Err(Detail::Tabs));
+        let f = read_form(&captured("Q4-initial-80x25")).unwrap();
+        let mut renamed = asked("Q4");
+        renamed[0].header = "Window".into();
+        assert_eq!(f.check(&renamed).map_err(|(d, _)| d), Err(Detail::Tabs));
+    }
+
+    // The review lists each answer under its question's header, the answers in one column (a
+    // long one wrapped onto it), the `Ask` row (wrapped at 80 columns) all answered; a
+    // multi-select pick with a comma or a quote written as a JSON string, as before.
+    #[test]
+    fn q_the_2_1_339_review_lists_answers_by_header() {
+        let by = |items: &[(&str, &str)]| -> Vec<(String, String)> {
+            items
+                .iter()
+                .map(|(h, a)| (h.to_string(), a.to_string()))
+                .collect()
+        };
+        for (name, items) in [
+            (
+                "Q1-review-80x25",
+                by(&[
+                    ("#1 seed view", "Accept as-is"),
+                    ("#2 tests", "Reject"),
+                    ("#3 hint text", "Accept as-is"),
+                ]),
+            ),
+            (
+                "Q1-review",
+                by(&[
+                    ("#1 seed view", "Accept as-is"),
+                    ("#2 tests", "Reject"),
+                    ("#3 hint text", "Edit…"),
+                ]),
+            ),
+            (
+                "Q2-review-80x25",
+                by(&[
+                    ("Soup choice!", "Tomato"),
+                    ("Bread choice", "Spelt"),
+                    ("Drink choice", "Water, Tea"),
+                    ("Dessert pick", "Cake"),
+                ]),
+            ),
+            (
+                "Q3-review-80x25",
+                by(&[
+                    (
+                        "Path",
+                        "the hill path, then back by the lake if the weather holds and nobody is too tired by then",
+                    ),
+                    ("Bring", r#"Umbrella, "a map, \"folded\"""#),
+                ]),
+            ),
+        ] {
+            let screen = captured(name);
+            let r = parse_review(&screen).unwrap_or_else(|| panic!("{name}"));
+            assert!(r.by_header && r.submit_focused, "{name}");
+            assert_eq!(r.items, items, "{name}");
+            assert!(
+                !r.tabs.is_empty() && r.tabs.iter().all(|(_, done)| *done),
+                "{name}"
+            );
+            assert!(is_question_form(&screen), "{name}");
+            assert_eq!(
+                permission_prompt(&screen, Harness::Claude),
+                PromptRead::None,
+                "{name}"
+            );
+        }
+        // "Cancel" focused: not ready to submit.
+        let cancel = captured("Q1-review-80x25")
+            .replace("❯ 1. Submit answers", "  1. Submit answers")
+            .replace("    2. Cancel", "  ❯ 2. Cancel");
+        assert!(!parse_review(&cancel).unwrap().submit_focused);
+        // An item under another header than its tab's: no review read.
+        assert!(
+            parse_review(&captured("Q1-review-80x25").replace("#2 tests:  ", "#2 test:   "))
+                .is_none()
+        );
+    }
+
+    // After the answer: no form, no review. And a 2.1.339 permission prompt, whose footer holds
+    // other hints, is still read as one, never as a form.
+    #[test]
+    fn q_after_a_2_1_339_answer_no_form_and_permission_prompts_unchanged() {
+        for name in [
+            "Q1-after",
+            "Q1-after-80x25",
+            "Q2-after-80x25",
+            "Q3-after-80x25",
+            "Q4-after-80x25",
+            "Q5-after-80x25",
+        ] {
+            let screen = captured(name);
+            assert_eq!(read_form(&screen), Err(Detail::NoForm), "{name}");
+            assert!(
+                parse_review(&screen).is_none() && !is_question_form(&screen),
+                "{name}"
+            );
+        }
+        let raw =
+            std::fs::read_to_string(format!("{LIVE}/claude-permission-2.1.339-80x25.ans")).unwrap();
+        let screen: String = raw
+            .lines()
+            .map(crate::core::backend::strip_ansi)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let p = prompt(&screen, Harness::Claude);
+        assert_eq!(p.title, "Do you want to proceed?");
+        assert_eq!(p.choices.len(), 4);
+        assert_eq!(p.selected, 1);
+        assert!(!is_question_form(&screen));
+        assert_eq!(read_form(&screen), Err(Detail::NoForm));
+    }
+
+    // The `Ask` row is read against the question's headers: a header holding two blanks or
+    // ending in ` ✔` reads as itself, and the row split another way is not these headers'.
+    #[test]
+    fn q_the_ask_row_is_read_against_the_headers() {
+        let row = "Ask  A  B   C   Submit";
+        assert_eq!(ask_marks(row, &["A  B", "C"]), Some(vec![false, false]));
+        assert_eq!(ask_marks(row, &["A", "B", "C"]), None);
+        let row = "Ask  Path ✔   Bring   Submit";
+        assert_eq!(
+            ask_marks(row, &["Path ✔", "Bring"]),
+            Some(vec![false, false])
+        );
+        assert_eq!(ask_marks(row, &["Path", "Bring"]), Some(vec![true, false]));
+        assert_eq!(
+            ask_marks("Ask  Path ✔ ✔   Bring ✔   Submit", &["Path ✔", "Bring"]),
+            Some(vec![true, true])
+        );
+        assert_eq!(ask_marks("Ask · Door", &["Door"]), Some(vec![false]));
+        assert_eq!(ask_marks("Ask · Door", &["Window"]), None);
+        assert_eq!(ask_marks("Ask · Door", &["Door", "Window"]), None);
+        // On a recorded form whose first header holds two blanks.
+        let screen =
+            captured("Q1-initial-80x25").replace("Ask  #1 seed view   ", "Ask  #1 seed  view   ");
+        let f = read_form(&screen).unwrap();
+        let mut qs = asked("Q1");
+        assert_eq!(f.check(&qs).map_err(|(d, _)| d), Err(Detail::Tabs));
+        qs[0].header = "#1 seed  view".into();
+        assert_eq!(f.ready(&qs), Ok(()));
+    }
+
+    /// A screen without its "Chat about this" row and the rule over it.
+    fn without_chat(screen: &str) -> String {
+        let lines: Vec<&str> = screen.lines().collect();
+        let chat = lines
+            .iter()
+            .position(|l| l.contains("Chat about this"))
+            .unwrap();
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != chat && *i + 1 != chat)
+            .map(|(_, l)| *l)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    }
+
+    // Rows a form does not have are never read as it: under an `Ask` row an option more, an
+    // input box's draft between its rules under the rows; an older form without its "Chat
+    // about this", or with an input box under it. Typed text wrapped under its row stays the
+    // answer's whatever it reads — "Submit", a rule — and the row count holds.
+    #[test]
+    fn q_a_form_with_other_rows_or_a_box_under_them_is_not_matched() {
+        let why = |screen: &str, set: &str| {
+            read_form(screen).and_then(|f| f.check(&asked(set)).map(|_| ()).map_err(|(d, _)| d))
+        };
+        let typed = |screen: &str| {
+            let form = read_form(screen).unwrap();
+            form.rows
+                .iter()
+                .rev()
+                .find(|r| r.n.is_some())
+                .unwrap()
+                .typed()
+        };
+        for word in ["Submit", "Next", &"─".repeat(20)] {
+            let wrapped = captured("Q3-q1-typed-80x25")
+                .replace("       is too tired by then", &format!("       {word}"));
+            assert_eq!(why(&wrapped, "Q3"), Ok(()), "{word}");
+            assert!(
+                typed(&wrapped).ends_with(&format!("nobody {word}")),
+                "{word}"
+            );
+            assert!(is_question_form(&wrapped), "{word}");
+        }
+        let more = captured("Q4-initial-80x25").replace(
+            "    4. Type something else",
+            "    4. Type something else\n    5. Type something else",
+        );
+        assert_eq!(why(&more, "Q4"), Err(Detail::Options));
+        let rule = "─".repeat(80);
+        let boxed = captured("Q5-submit-row-80x25")
+            .replace("  ❯    Submit", &format!("{rule}\n❯ Submit\n{rule}"));
+        assert_eq!(read_form(&boxed), Err(Detail::NoForm));
+        assert!(!is_question_form(&boxed));
+        let old_boxed = captured("P1-q1").replacen(
+            "Enter to select",
+            &format!("{rule}\n> draft\n{rule}\nEnter to select"),
+            1,
+        );
+        assert_eq!(read_form(&old_boxed), Err(Detail::NoForm));
+        for (name, set) in [("P1-q1", "P1"), ("M1-initial", "M1")] {
+            assert!(why(&captured(name), set).is_ok(), "{name}");
+            assert_eq!(
+                why(&without_chat(&captured(name)), set),
+                Err(Detail::Options),
+                "{name}"
+            );
+        }
+    }
+
+    // Claude Code's bypass-permissions warning ends in `Enter to confirm · Esc to cancel` too,
+    // with no `Ask` row: not a question form, so the permission reader still reads it.
+    #[test]
+    fn q_the_bypass_permissions_warning_is_no_question_form() {
+        let bypass = "WARNING: Claude Code running in Bypass Permissions mode\n\n\
+                      ❯ 1. No, exit\n  2. Yes, I accept\n\nEnter to confirm · Esc to cancel\n";
+        let (lines, visible_from) = screen_lines(bypass);
+        assert!(hint_footer(&lines, visible_from).is_some());
+        assert_eq!(ask_form_footer(&lines, visible_from), None);
+        assert!(!is_question_form(bypass));
+        assert_eq!(read_form(bypass), Err(Detail::NoForm));
+    }
+
+    // The review counts only with "Submit answers" and "Cancel" on the visible screen, and its
+    // top is the rule from the left edge: a wrapped answer reading like a rule is indented.
+    #[test]
+    fn q_the_2_1_339_review_is_read_on_the_visible_screen_from_its_top_rule() {
+        let screen = captured("Q3-review-80x25");
+        let at = screen.find("  ↑/↓ to navigate").unwrap();
+        let scrolled = format!("{}{VISIBLE_MARK}\n{}", &screen[..at], &screen[at..]);
+        assert!(parse_review(&scrolled).is_none());
+        let ruled = screen.replace("          is too tired by then", "          ────────");
+        assert_eq!(
+            parse_review(&ruled).unwrap().items[0].1,
+            "the hill path, then back by the lake if the weather holds and nobody ────────"
         );
     }
 }
