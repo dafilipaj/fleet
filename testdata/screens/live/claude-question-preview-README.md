@@ -87,6 +87,25 @@ to report unwanted prompt · Esc to cancel`, so it never reads as a question for
 its frame's top rule blank, and the scratch folder's path in answer 2 replaced by a placeholder
 path of the same length (`$HOME/Code/project/testdata/scratch/live-captures/fleet-capture`).
 
+`R1`, `R3` and `R5` were recorded on 2026-12-11 with Claude Code 2.1.345 (80x25), asked Q1's,
+Q3's and Q5's input. Stripped of SGR, each form matches its 2.1.339 one but for the footer:
+every hint is lower case (`↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel`,
+`enter to submit`, `enter to confirm`, `space to toggle`; `ctrl+g to edit in Vim` as before).
+Some forms sit a row higher or lower on the screen than their Q counterpart (what was above them
+differed), and answers differ where the recording picked others:
+
+| capture | screen |
+|---|---|
+| `R1-initial`, `-q2`, `-q2-down1`, `-q3`, `-q3-other`, `-review`, `-after` | Q1's input: each question, the cursor on option 2, on "Type something else" (`enter to submit · ctrl+g to edit in Vim`), the review (`Accept as-is`, `Edit…`, `Accept as-is`), after |
+| `R3-q1`, `-q1-other`, `-q1-typed`, `-q2`, `-q2-space1`, `-q2-next`, `-review`, `-after` | Q3's input: `a long way past the fields` typed, option 1 ticked with Space, the cursor on "Next" (`enter to confirm`), the review, after |
+| `R5-initial`, `-enter2`, `-other`, `-submit-row`, `-after` | Q5's input: options 1 and 2 ticked, the cursor on "Type something else" and on "Submit", after (no review) |
+
+`claude-permission-2.1.345-80x25.ans` is a permission prompt of 2.1.345 (`touch` in manual mode),
+edited as the 2.1.339 one: its footer `tab to amend · ctrl+x r to report unwanted prompt · esc
+to cancel`. After screens have the status line and the mode line under the input box blank;
+`R5-after`'s input box shows Claude Code's suggested next prompt (`Now do Q6 the same way`),
+which nobody typed.
+
 Edits: only the blanking above. The first live form (a work question) and its first copy, H1,
 are not here: N1 replaces them.
 

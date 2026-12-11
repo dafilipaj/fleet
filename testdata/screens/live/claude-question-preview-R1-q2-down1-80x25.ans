@@ -1,0 +1,25 @@
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+  [1mAsk[0m  #1 seed view ✔  [1;7m #2 tests [0m  #3 hint text   Submit
+
+  [2m│[0m Finding 2 [MEDIUM]: the watering refusals for frozen beds have no tests,
+  [2m│[0m though the notes say they do. What should happen to it?
+    [38;5;246m1.[39m Accept as-is
+       [38;5;246mKeep it at MEDIUM in the review.[39m
+  [38;5;153m❯[39m [38;5;246m2.[39m [38;5;153mEdit…[39m
+       [38;5;246mChange its wording or severity (say how in the notes).[39m
+    [38;5;246m3.[39m Reject
+       [38;5;246mLeave it out of the review.[39m
+    [38;5;246m4. Type something else[39m
+
+  [38;5;246m↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel[39m
+

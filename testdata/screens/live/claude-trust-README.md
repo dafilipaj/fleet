@@ -19,6 +19,11 @@ trusted in the recording machine's own config, which would have skipped the dial
 | `*-after-esc` | after Esc: Claude Code exited and left the dialog's text on screen (no alternate screen), the shell's prompt and the terminal's cursor under its footer |
 | `permissions-200x50-resume`, `-resume-after-esc` | the same with `--resume <id>`: the dialog comes first |
 
+`plain-80x25-2.1.345` is the same new, empty folder's dialog in **Claude Code 2.1.345**,
+recorded on 2026-12-11 the same way (80x25): stripped of SGR, the same text but for the footer,
+`enter to confirm · esc to cancel`. Edits: the shell's prompt and the wrapped launch line (rows
+0 and 1) are `plain-80x24`'s, and the folder line reads `plain-80x24`'s folder.
+
 What they show: a full-width `─` rule (38;5;220) on top, then "Accessing workspace:" (bold,
 38;5;220) alone, the folder on the next line; the answers unnumbered, `❯` and the selected
 label in 38;5;153, the other indented three spaces; the footer "Enter to confirm · Esc to

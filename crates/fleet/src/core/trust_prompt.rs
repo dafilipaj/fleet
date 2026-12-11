@@ -15,6 +15,8 @@ use super::{backend::strip_ansi, prompt::VISIBLE_MARK, transcript::fnv1a};
 
 const YES: &str = "Yes, I trust this folder";
 const NO: &str = "No, exit";
+/// Claude Code 2.1.311's; 2.1.345 draws it in lower case (`enter to confirm · esc to cancel`),
+/// so it is matched whatever the case.
 const FOOTER: &str = "Enter to confirm · Esc to cancel";
 /// Codex's accepting answer (C10: recognised, not yet read).
 const CODEX_YES: &str = "Trust and continue";
@@ -276,7 +278,9 @@ pub fn read(screen: &str, pane: &Pane) -> Read {
     }
     // Where the dialog ends: its footer, when that is the first line under its answers.
     let under = (last + 1..lines.len()).find(|&i| !lines[i].trim().is_empty());
-    let end = under.filter(|&i| lines[i].trim() == FOOTER).unwrap_or(last);
+    let end = under
+        .filter(|&i| lines[i].trim().eq_ignore_ascii_case(FOOTER))
+        .unwrap_or(last);
     // Live: the terminal's cursor where Claude Code keeps it while the dialog listens, on the
     // selected answer's `❯`. Its row counted from the bottom: `-J` joined the rows tmux wrapped
     // above it (a long launch line), and only the dialog's own rows and blanks are below it.
@@ -420,7 +424,7 @@ mod tests {
     fn recorded(name: &str) -> (String, Pane<'static>) {
         let path = format!("{SCREENS}/claude-trust-{name}");
         let screen = std::fs::read_to_string(format!("{path}.ans")).unwrap();
-        let screen = if name.starts_with("plain-80x24") {
+        let screen = if name.starts_with("plain-80x") {
             screen.replacen('\n', "", 1)
         } else {
             screen
@@ -435,7 +439,11 @@ mod tests {
         let pane = Pane {
             command: "node",
             cursor: (x.parse().unwrap(), y.parse().unwrap()),
-            rows: if name.contains("80x24") { 24 } else { 50 },
+            // The pane's height from the name's `<cols>x<rows>`.
+            rows: name
+                .split('-')
+                .find_map(|s| s.split_once('x')?.1.parse().ok())
+                .unwrap(),
             in_mode: false,
         };
         (screen, pane)
@@ -531,6 +539,25 @@ mod tests {
             resume.prompt.unwrap().id,
             read_recorded("permissions-200x50").prompt.unwrap().id
         );
+    }
+
+    // Claude Code 2.1.345 (capture `plain-80x25-2.1.345`) draws the same dialog with its footer
+    // in lower case: read whole, untouched, the same prompt id as 2.1.311's for the same folder.
+    #[test]
+    fn c9_a_2_1_345_dialog_with_its_footer_in_lower_case_reads_the_same() {
+        let name = "plain-80x25-2.1.345";
+        assert!(text(name).contains("\n enter to confirm · esc to cancel\n"));
+        let read = read_recorded(name);
+        assert_eq!(read.detail, None, "{read:?}");
+        let p = read.prompt.unwrap();
+        assert_eq!(p.selected, 0);
+        assert_eq!(p.choices[0].label, "No, exit");
+        assert_eq!(p.choices[1].label, "Yes, I trust this folder");
+        assert!(p.choices[1].accept && p.untouched());
+        assert_eq!(p.id, read_recorded("plain-80x24").prompt.unwrap().id);
+        // Any other line in the footer's place is still not this dialog's footer.
+        let other = text(name).replace("enter to confirm · esc to cancel", "enter to exit");
+        assert_eq!(read_live(&other).detail, Some("layout_unsupported"));
     }
 
     #[test]

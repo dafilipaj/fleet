@@ -851,7 +851,7 @@ fn answer_question(
         Err(Detail::LayoutUnsupported) => {
             return refuse(
                 Detail::LayoutUnsupported,
-                "the question form's options and previews cannot be read for sure — answer it there; nothing typed",
+                "the question form cannot be read for sure (its options and previews, or a footer fleet doesn't know) — answer it there; nothing typed",
             );
         }
         Err(detail) => {
@@ -1014,7 +1014,9 @@ fn print_text(v: &Value) {
         && p["kind"] == "question"
         && v["detail"] == "layout_unsupported"
     {
-        println!("a question form, but its options and previews cannot be read for sure");
+        println!(
+            "a question form, but fleet cannot read it for sure (its options and previews, or a footer it doesn't know)"
+        );
     } else if p["incomplete"] == true && p["kind"] == "question" {
         println!("a question form, but not all of it is on screen");
     } else if p["incomplete"] == true {
@@ -1377,6 +1379,78 @@ mod tests {
         assert_eq!(
             form_at(&captured("Q5-enter3-80x25"), &q5, &one[3].at),
             Err(Detail::Touched)
+        );
+    }
+
+    // Claude Code 2.1.345 (captures R1, R3, R5: Q1's, Q3's and Q5's input, the hints in lower
+    // case): each key checked against the screen as on 2.1.339, the review read by header, the
+    // lone multi-select form gone after its "Submit" row.
+    #[test]
+    fn q_each_key_of_a_2_1_345_answer_is_checked_against_the_screen() {
+        let q1 = asked("Q1");
+        let p = plan(
+            &q1,
+            json!([{ "options": [0] }, { "options": [1] }, { "options": [0] }]),
+        );
+        assert_eq!(p.len(), 5);
+        walk(
+            &q1,
+            &p,
+            &[
+                ("R1-initial-80x25", 0),
+                ("R1-q2-80x25", 1),
+                ("R1-q2-down1-80x25", 2),
+                ("R1-q3-80x25", 3),
+                ("R1-review-80x25", 4),
+            ],
+        );
+        assert_eq!(
+            form_at(&captured("R1-q3-other-80x25"), &q1, &p[3].at),
+            Err(Detail::CursorMoved)
+        );
+
+        let q3 = asked("Q3");
+        let p = plan(
+            &q3,
+            json!([{ "text": "a long way past the fields" }, { "options": [0] }]),
+        );
+        assert_eq!(p.len(), 10);
+        walk(
+            &q3,
+            &p,
+            &[
+                ("R3-q1-80x25", 0),
+                ("R3-q1-other-80x25", 2),
+                ("R3-q1-typed-80x25", 3),
+                ("R3-q2-80x25", 4),
+                ("R3-q2-space1-80x25", 5),
+                ("R3-q2-next-80x25", 8),
+                ("R3-review-80x25", 9),
+            ],
+        );
+        let shorter = plan(&q3, json!([{ "text": "a long way" }, { "options": [0] }]));
+        assert_eq!(
+            form_at(&captured("R3-q1-typed-80x25"), &q3, &shorter[3].at),
+            Err(Detail::Touched)
+        );
+
+        let q5 = asked("Q5");
+        let p = plan(&q5, json!([{ "options": [0, 1] }]));
+        assert_eq!(p.len(), 9);
+        walk(
+            &q5,
+            &p,
+            &[
+                ("R5-initial-80x25", 0),
+                ("R5-enter2-80x25", 3),
+                ("R5-other-80x25", 6),
+                ("R5-submit-row-80x25", 7),
+            ],
+        );
+        assert!(matches!(p[8].at, At::Review { if_shown: true, .. }));
+        assert_eq!(
+            form_at(&captured("R5-after-80x25"), &q5, &p[8].at),
+            Err(Detail::NoForm)
         );
     }
 

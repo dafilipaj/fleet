@@ -652,8 +652,9 @@ It is read only when it is the live screen and the only thing on it:
   `no_prompt` even while the foreground isn't a shell fleet knows. Elsewhere on it,
   `layout_unsupported`;
 - the dialog is the last thing on the screen: under its answers its footer, "Enter to confirm ·
-  Esc to cancel", then only blank rows. Anything else under it is `not_alone`; another single
-  line in the footer's place is `layout_unsupported`;
+  Esc to cancel" (in any case: Claude Code 2.1.345 draws it in lower case), then only blank
+  rows. Anything else under it is `not_alone`; another single line in the footer's place is
+  `layout_unsupported`;
 - its top is the frame's rule right above its heading, "Accessing workspace:", or the heading
   itself; without it, the last rule above its answers. Neither is `clipped`, as is a side frame
   whose top is off screen. Between its top and its answers: no cursor, input marker or numbered
@@ -1008,6 +1009,16 @@ reads both forms; what is new:
   still shows its rows over its footer after the last key (its top cut off) is not taken for
   submitted.
 - 2.1.339's `AskUserQuestion` takes no `preview`, so it draws no preview layout.
+- **Claude Code 2.1.345** draws the same form with its hints in lower case (`↑/↓ to navigate ·
+  ←/→ to switch · enter to select · esc to cancel`; `ctrl+g to edit in Vim` as before; captures
+  `R1`, `R3`, `R5`), its permission prompt's footer too (`tab to amend · … · esc to cancel`).
+  Hints are matched whatever their case, so both versions' forms and reviews read alike. A
+  screen that ends in such a form's block — a rule from the left edge, an `Ask` row under it,
+  then only indented or blank lines with a numbered row among them — is a question form whatever
+  its footer says: one whose footer holds a hint fleet doesn't know is a form fleet cannot read
+  (`layout_unsupported`), never a permission prompt, and `send` and `close` hold back from it as
+  from any prompt. A line from the left edge below the `Ask` row (the transcript, a dialog's `▔`
+  top, an input box) ends the block: a form's top left in the scrollback hides nothing under it.
 
 **Why a refusal: `detail`.** Every failure object `answer --json` prints carries `detail` and
 `pane` beside `kind` and `error` — also a usage error clap catches and a

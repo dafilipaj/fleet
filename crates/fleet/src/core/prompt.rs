@@ -272,12 +272,13 @@ fn live_answers<'a>(lines: &[&'a str], visible_from: usize) -> Option<(usize, Ve
 /// or with Claude Code 2.1.339's footer of hints ([`hint_footer`]; its review screen too).
 pub fn is_question_form(screen: &str) -> bool {
     let (lines, visible_from) = screen_lines(screen);
+    let drawn = literal_lines(screen);
     preview_footer(&lines).is_some_and(|f| f >= visible_from)
         || live_answers(&lines, visible_from)
             .is_some_and(|(_, footer)| footer.iter().any(|c| c.contains("Enter to select")))
-        || ask_form_footer(&lines, visible_from).is_some_and(|f| {
-            last_row_over(&lines, &literal_lines(screen), visible_from, f).is_some()
-        })
+        || ends_in_ask_block(&lines, &drawn)
+        || ask_form_footer(&lines, visible_from)
+            .is_some_and(|f| last_row_over(&lines, &drawn, visible_from, f).is_some())
 }
 
 /// The key a Codex answer's label names as its shortcut: `… (y)` → `y`, `… (esc)` → `Escape`.
@@ -325,6 +326,7 @@ pub fn permission_prompt(screen: &str, harness: Harness) -> PromptRead {
     };
     if footer.iter().any(|c| c.contains("Enter to select"))
         || ask_form_footer(&lines, visible_from).is_some()
+        || ends_in_ask_block(&lines, &literal_lines(screen))
     {
         return PromptRead::None; // an AskUserQuestion form: answered with --question
     }
@@ -794,14 +796,25 @@ const FORM_HINTS: [&str; 8] = [
 /// Never "Esc to cancel" alone: the second line of a longer footer wrapped at 80 columns
 /// (Claude Code 2.1.312's preview layout, capture P2). A permission prompt's footer holds
 /// other hints (2.1.339: `Tab to amend · ctrl+x r to report unwanted prompt · Esc to cancel`).
+/// Claude Code 2.1.345 draws the form's hints in lower case (`enter to select · esc to cancel`;
+/// `ctrl+g to edit in Vim` as before), its permission prompt's and its folder-trust dialog's
+/// too, so hints are matched whatever their case ([`is_hint`]).
 fn hint_footer(lines: &[&str], visible_from: usize) -> Option<usize> {
     let i = lines.iter().rposition(|c| !c.is_empty())?;
     let hints: Vec<&str> = lines[i].split(" · ").map(str::trim).collect();
     (i >= visible_from
         && hints.len() >= 2
-        && hints.last() == Some(&"Esc to cancel")
-        && hints.iter().all(|h| FORM_HINTS.contains(h)))
+        && hints.last().is_some_and(|h| is_hint(h, "Esc to cancel"))
+        && hints
+            .iter()
+            .all(|h| FORM_HINTS.iter().any(|f| is_hint(h, f))))
     .then_some(i)
+}
+
+/// Is `shown` the footer hint `hint`, in any case? Claude Code 2.1.339 capitalises a key's name
+/// (`Enter to select`), 2.1.345 does not (`enter to select`).
+fn is_hint(shown: &str, hint: &str) -> bool {
+    shown.eq_ignore_ascii_case(hint)
 }
 
 /// [`hint_footer`], when it is a question form's or its review's: it holds a hint only a
@@ -819,7 +832,7 @@ fn ask_form_footer(lines: &[&str], visible_from: usize) -> Option<usize> {
     let footer = hint_footer(lines, visible_from)?;
     let own = lines[footer]
         .split(" · ")
-        .any(|h| QUESTION_ONLY.contains(&h.trim()));
+        .any(|h| QUESTION_ONLY.iter().any(|q| is_hint(h.trim(), q)));
     let under_ask = || {
         (footer.saturating_sub(MAX_FORM_HEAD_LINES * 4)..footer)
             .rev()
@@ -828,6 +841,40 @@ fn ask_form_footer(lines: &[&str], visible_from: usize) -> Option<usize> {
             .is_some_and(|c| c.starts_with("Ask  ") || c.starts_with("Ask · "))
     };
     (own || under_ask()).then_some(footer)
+}
+
+/// How far up from the screen's end [`ends_in_ask_block`] looks for the form's top rule.
+const MAX_ASK_BLOCK_LINES: usize = 400;
+
+/// Does the screen end in a block drawn as Claude Code's question form (2.1.339 on) and its
+/// review are, whatever its footer says? Up from the last line (`drawn`: the lines as drawn),
+/// every non-blank line is indented, up to a solid rule from the left edge whose next line is an
+/// `Ask` row (`Ask  <header>   …` or `Ask · <header>`), with a numbered row among them. A line
+/// drawn from the left edge on the way — the transcript (`⏺ …`), a dialog's `▔` top, an input
+/// box's rule and its `❯` — ends the block first: no form, nor one whose top was left in the
+/// scrollback.
+///
+/// Such a block is a question form even with a footer fleet doesn't know yet (a hint it has not
+/// seen): one it cannot read ([`Detail::LayoutUnsupported`]), never a permission prompt with the
+/// question for its title, and never a screen without a prompt that `send` would type into.
+fn ends_in_ask_block(lines: &[&str], drawn: &[&str]) -> bool {
+    let mut numbered = false;
+    for i in (lines.len().saturating_sub(MAX_ASK_BLOCK_LINES)..lines.len()).rev() {
+        if lines[i].is_empty() {
+            continue;
+        }
+        if drawn[i].starts_with('─') && is_solid_rule(lines[i]) {
+            return numbered
+                && lines
+                    .get(i + 1)
+                    .is_some_and(|c| c.starts_with("Ask  ") || c.starts_with("Ask · "));
+        }
+        if !drawn[i].starts_with(' ') {
+            return false;
+        }
+        numbered |= option_line(lines[i]).is_some();
+    }
+    false
 }
 
 /// The last numbered row of a form whose screen ends in [`hint_footer`] `footer`, if the rows
@@ -875,7 +922,8 @@ pub fn parse_form(screen: &str) -> Option<Form> {
 /// there, but its numbered rows do not run whole up to row 1 on the captured text: row 1 above
 /// it, or rows left out — a list too tall for the pane is drawn a window at a time),
 /// [`Detail::LayoutUnsupported`] (the preview layout's footer, but rows it cannot walk; see
-/// [`read_preview_form`]).
+/// [`read_preview_form`]; or a list under an `Ask` row whose footer holds a hint fleet doesn't
+/// know, see [`ends_in_ask_block`]).
 pub fn read_form(screen: &str) -> Result<Form, Detail> {
     if let Some(form) = read_preview_form(screen) {
         return form;
@@ -892,6 +940,10 @@ pub fn read_form(screen: &str) -> Result<Form, Detail> {
             footer,
         ),
         None => {
+            if ends_in_ask_block(&lines, &drawn) {
+                // A form drawn as 2.1.339's is, its footer holding a hint fleet doesn't know.
+                return Err(Detail::LayoutUnsupported);
+            }
             let (last, footer) = live_answers(&lines, visible_from).ok_or(Detail::NoForm)?;
             if !footer.iter().any(|c| c.contains("Enter to select"))
                 || footer.iter().any(|c| is_rule(c))
@@ -3552,7 +3604,9 @@ Ready to submit your answers?
     // --- Claude Code 2.1.339's form: the `Ask` row, no "Chat about this", a footer of hints --
     //
     // Captures Q1 to Q5 (2026-12-08, 80x25 unless the name says otherwise; see
-    // claude-question-preview-README.md).
+    // claude-question-preview-README.md). R1, R3 and R5 (2026-12-11, Claude Code 2.1.345) ask
+    // Q1's, Q3's and Q5's input on the same form, its hints lowercased (`enter to select · esc to
+    // cancel`).
 
     /// (screen, its questions, the active question, the cursor's row, the tabs' marks, the
     /// ticked rows).
@@ -3565,7 +3619,20 @@ Ready to submit your answers?
         &'static [usize],
     );
 
-    const ASK_SCREENS: [AskScreen; 23] = [
+    /// The recorded input a capture was asked: its own (`Q3-q1-80x25` → `Q3`), or for a 2.1.345
+    /// capture the 2.1.339 one it replays (`R3-q1-80x25` → `Q3`).
+    fn input_of(name: &str) -> &'static str {
+        match name.split('-').next().unwrap() {
+            "Q1" | "R1" => "Q1",
+            "Q2" => "Q2",
+            "Q3" | "R3" => "Q3",
+            "Q4" => "Q4",
+            "Q5" | "R5" => "Q5",
+            other => panic!("no recorded input for {other}"),
+        }
+    }
+
+    const ASK_SCREENS: [AskScreen; 38] = [
         ("Q1-initial", "Q1", 0, 0, &[false, false, false], &[]),
         ("Q1-initial-80x25", "Q1", 0, 0, &[false, false, false], &[]),
         ("Q1-q2-80x25", "Q1", 1, 0, &[true, false, false], &[]),
@@ -3596,15 +3663,30 @@ Ready to submit your answers?
         ("Q5-space1-80x25", "Q5", 0, 0, &[false], &[0]),
         ("Q5-enter3-80x25", "Q5", 0, 2, &[false], &[0, 2]),
         ("Q5-submit-row-80x25", "Q5", 0, 5, &[false], &[0, 2]),
+        ("R1-initial-80x25", "Q1", 0, 0, &[false, false, false], &[]),
+        ("R1-q2-80x25", "Q1", 1, 0, &[true, false, false], &[]),
+        ("R1-q2-down1-80x25", "Q1", 1, 1, &[true, false, false], &[]),
+        ("R1-q3-80x25", "Q1", 2, 0, &[true, true, false], &[]),
+        ("R1-q3-other-80x25", "Q1", 2, 3, &[true, true, false], &[]),
+        ("R3-q1-80x25", "Q3", 0, 0, &[false, false], &[]),
+        ("R3-q1-other-80x25", "Q3", 0, 2, &[false, false], &[]),
+        ("R3-q1-typed-80x25", "Q3", 0, 2, &[false, false], &[]),
+        ("R3-q2-80x25", "Q3", 1, 0, &[true, false], &[]),
+        ("R3-q2-space1-80x25", "Q3", 1, 0, &[true, true], &[0]),
+        ("R3-q2-next-80x25", "Q3", 1, 3, &[true, true], &[0]),
+        ("R5-initial-80x25", "Q5", 0, 0, &[false], &[]),
+        ("R5-enter2-80x25", "Q5", 0, 1, &[false], &[0, 1]),
+        ("R5-other-80x25", "Q5", 0, 4, &[false], &[0, 1]),
+        ("R5-submit-row-80x25", "Q5", 0, 5, &[false], &[0, 1]),
     ];
 
-    // Every 2.1.339 form screen is read whole and matched: the `Ask` row's headers and marks (a
-    // lone question's `Ask · <header>`, a row wrapped at 64 columns), the question (a `│ `
-    // gutter on a wrapped one), the options with their wrapped descriptions, "Type something
-    // else" (or the text typed there, wrapped), multi-select's boxes and "Submit" / "Next" under
-    // the last numbered row, the cursor on any of them — and no "Chat about this".
+    // Every 2.1.339 and 2.1.345 form screen is read whole and matched: the `Ask` row's headers
+    // and marks (a lone question's `Ask · <header>`, a row wrapped at 64 columns), the question
+    // (a `│ ` gutter on a wrapped one), the options with their wrapped descriptions, "Type
+    // something else" (or the text typed there, wrapped), multi-select's boxes and "Submit" /
+    // "Next" under the last numbered row, the cursor on any of them — and no "Chat about this".
     #[test]
-    fn q_every_recorded_2_1_339_form_is_read_and_matched() {
+    fn q_every_recorded_2_1_339_and_2_1_345_form_is_read_and_matched() {
         for (name, set, active, cursor, marks, ticked) in &ASK_SCREENS {
             let screen = captured(name);
             let qs = asked(set);
@@ -3666,7 +3748,7 @@ Ready to submit your answers?
     // Untouched means on its first question, the cursor on option 1, nothing ticked or typed,
     // no tab answered: those screens can be answered, the others not, each with its reason.
     #[test]
-    fn q_only_an_untouched_2_1_339_form_is_ready() {
+    fn q_only_an_untouched_2_1_339_or_2_1_345_form_is_ready() {
         for name in [
             "Q1-initial",
             "Q1-initial-80x25",
@@ -3675,13 +3757,15 @@ Ready to submit your answers?
             "Q3-q1-80x25",
             "Q4-initial-80x25",
             "Q5-initial-80x25",
+            "R1-initial-80x25",
+            "R3-q1-80x25",
+            "R5-initial-80x25",
         ] {
-            let set = name.split('-').next().unwrap();
             let f = read_form(&captured(name)).unwrap();
-            assert_eq!(f.ready(&asked(set)), Ok(()), "{name}");
+            assert_eq!(f.ready(&asked(input_of(name))), Ok(()), "{name}");
         }
         let why = |name: &str| {
-            let set = name.split('-').next().unwrap();
+            let set = input_of(name);
             read_form(&captured(name))
                 .unwrap()
                 .ready(&asked(set))
@@ -3692,6 +3776,9 @@ Ready to submit your answers?
         assert_eq!(why("Q3-q1-other-80x25"), Err(Detail::CursorMoved));
         assert_eq!(why("Q3-q1-typed-80x25"), Err(Detail::Touched));
         assert_eq!(why("Q5-space1-80x25"), Err(Detail::Touched));
+        assert_eq!(why("R1-q2-80x25"), Err(Detail::Touched));
+        assert_eq!(why("R3-q1-other-80x25"), Err(Detail::CursorMoved));
+        assert_eq!(why("R3-q1-typed-80x25"), Err(Detail::Touched));
         // Another question's form: its tabs (several) or its lone header.
         let f = read_form(&captured("Q1-initial-80x25")).unwrap();
         assert_eq!(f.check(&asked("Q2")).map_err(|(d, _)| d), Err(Detail::Tabs));
@@ -3705,7 +3792,7 @@ Ready to submit your answers?
     // long one wrapped onto it), the `Ask` row (wrapped at 80 columns) all answered; a
     // multi-select pick with a comma or a quote written as a JSON string, as before.
     #[test]
-    fn q_the_2_1_339_review_lists_answers_by_header() {
+    fn q_the_2_1_339_and_2_1_345_review_lists_answers_by_header() {
         let by = |items: &[(&str, &str)]| -> Vec<(String, String)> {
             items
                 .iter()
@@ -3748,6 +3835,21 @@ Ready to submit your answers?
                     ("Bring", r#"Umbrella, "a map, \"folded\"""#),
                 ]),
             ),
+            (
+                "R1-review-80x25",
+                by(&[
+                    ("#1 seed view", "Accept as-is"),
+                    ("#2 tests", "Edit…"),
+                    ("#3 hint text", "Accept as-is"),
+                ]),
+            ),
+            (
+                "R3-review-80x25",
+                by(&[
+                    ("Path", "a long way past the fields"),
+                    ("Bring", "Umbrella"),
+                ]),
+            ),
         ] {
             let screen = captured(name);
             let r = parse_review(&screen).unwrap_or_else(|| panic!("{name}"));
@@ -3776,10 +3878,10 @@ Ready to submit your answers?
         );
     }
 
-    // After the answer: no form, no review. And a 2.1.339 permission prompt, whose footer holds
-    // other hints, is still read as one, never as a form.
+    // After the answer: no form, no review. And a 2.1.339 or 2.1.345 permission prompt, whose
+    // footer holds other hints, is still read as one, never as a form.
     #[test]
-    fn q_after_a_2_1_339_answer_no_form_and_permission_prompts_unchanged() {
+    fn q_after_a_2_1_339_or_2_1_345_answer_no_form_and_permission_prompts_unchanged() {
         for name in [
             "Q1-after",
             "Q1-after-80x25",
@@ -3787,6 +3889,9 @@ Ready to submit your answers?
             "Q3-after-80x25",
             "Q4-after-80x25",
             "Q5-after-80x25",
+            "R1-after-80x25",
+            "R3-after-80x25",
+            "R5-after-80x25",
         ] {
             let screen = captured(name);
             assert_eq!(read_form(&screen), Err(Detail::NoForm), "{name}");
@@ -3795,19 +3900,117 @@ Ready to submit your answers?
                 "{name}"
             );
         }
-        let raw =
-            std::fs::read_to_string(format!("{LIVE}/claude-permission-2.1.339-80x25.ans")).unwrap();
-        let screen: String = raw
+        for version in ["2.1.339", "2.1.345"] {
+            let raw =
+                std::fs::read_to_string(format!("{LIVE}/claude-permission-{version}-80x25.ans"))
+                    .unwrap();
+            let screen: String = raw
+                .lines()
+                .map(crate::core::backend::strip_ansi)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let p = prompt(&screen, Harness::Claude);
+            assert_eq!(p.title, "Do you want to proceed?", "{version}");
+            assert_eq!(p.choices.len(), 4, "{version}");
+            assert_eq!(p.selected, 1, "{version}");
+            assert!(!is_question_form(&screen), "{version}");
+            assert_eq!(read_form(&screen), Err(Detail::NoForm), "{version}");
+        }
+    }
+
+    // A form whose footer holds a hint fleet doesn't know (as 2.1.345's lower-case ones were) is
+    // a question form fleet cannot read: never a permission prompt titled with its question, and
+    // never a screen without a prompt, which `send` and `close` would type into. The list sits
+    // under an `Ask` row.
+    #[test]
+    fn q_a_form_with_an_unknown_hint_is_a_question_form_fleet_cannot_read() {
+        for (name, hint) in [
+            ("R1-initial-80x25", "enter to select"),
+            ("R3-q2-80x25", "space to toggle"),
+            ("R5-initial-80x25", "space to toggle"),
+            ("Q1-initial-80x25", "Enter to select"),
+        ] {
+            let screen = captured(name);
+            assert!(screen.contains(hint), "{name}");
+            let unknown = screen.replace(hint, "enter to pick");
+            assert_eq!(
+                read_form(&unknown),
+                Err(Detail::LayoutUnsupported),
+                "{name}"
+            );
+            assert!(is_question_form(&unknown), "{name}");
+            assert_eq!(
+                permission_prompt(&unknown, Harness::Claude),
+                PromptRead::None,
+                "{name}"
+            );
+            for styled in [false, true] {
+                assert_eq!(
+                    crate::core::input::read(&unknown, Harness::Claude, styled),
+                    crate::core::input::InputRead::Prompt,
+                    "{name}"
+                );
+            }
+        }
+        // A typed answer wrapped over several lines, past what a live list's footer may hold:
+        // still the form.
+        let long = captured("R5-other-80x25")
+            .replace(
+                "❯ 5. [ ] Type something else",
+                "❯ 5. [ ] one two three\n       four five six\n       seven eight\n       nine ten",
+            )
+            .replace("enter to confirm · ctrl+g to edit in Vim", "enter to pick");
+        assert_eq!(read_form(&long), Err(Detail::LayoutUnsupported));
+        assert!(is_question_form(&long));
+        assert_eq!(
+            crate::core::input::read(&long, Harness::Claude, false),
+            crate::core::input::InputRead::Prompt
+        );
+        // An `Ask  ` line under a rule that isn't drawn from the left edge (inside a permission
+        // prompt's command, say) is no `Ask` row; nor is a block with no numbered row.
+        let rule = "─".repeat(40);
+        let lines = [rule.as_str(), "Ask  A   B", "1. Yes", "esc to cancel"];
+        let indented = format!("  {rule}");
+        let drawn = [
+            indented.as_str(),
+            "  Ask  A   B",
+            "  1. Yes",
+            "  esc to cancel",
+        ];
+        assert!(!ends_in_ask_block(&lines, &drawn));
+        let drawn = [rule.as_str(), "  Ask  A   B", "  1. Yes", "  esc to cancel"];
+        assert!(ends_in_ask_block(&lines, &drawn));
+        assert!(!ends_in_ask_block(
+            &[rule.as_str(), "Ask  A   B", "esc to cancel"],
+            &[rule.as_str(), "  Ask  A   B", "  esc to cancel"],
+        ));
+    }
+
+    // An answered form taller than the pane leaves its top rule and `Ask` row in the scrollback;
+    // a confirmation dialog drawn under it later (its `▔` top from the left edge, no rule of its
+    // own) is still read as itself.
+    #[test]
+    fn q_an_old_form_top_in_the_scrollback_hides_no_later_dialog() {
+        let confirm: String = std::fs::read_to_string(format!("{LIVE}/claude-effort-confirm.txt"))
+            .unwrap()
             .lines()
             .map(crate::core::backend::strip_ansi)
             .collect::<Vec<_>>()
-            .join("\n");
-        let p = prompt(&screen, Harness::Claude);
-        assert_eq!(p.title, "Do you want to proceed?");
-        assert_eq!(p.choices.len(), 4);
-        assert_eq!(p.selected, 1);
-        assert!(!is_question_form(&screen));
-        assert_eq!(read_form(&screen), Err(Detail::NoForm));
+            .join("\n")
+            + "\n";
+        let form = captured("R1-initial-80x25");
+        let top = form.find("────────").unwrap();
+        let old = format!("{}{confirm}", &form[top..]);
+        let PromptRead::Prompt(p) = permission_prompt(&old, Harness::Claude) else {
+            panic!("{:?}", permission_prompt(&old, Harness::Claude));
+        };
+        assert_eq!(p.title, "Change effort level?");
+        assert_eq!(
+            permission_prompt(&confirm, Harness::Claude),
+            PromptRead::Prompt(p)
+        );
+        assert!(!is_question_form(&old));
+        assert_eq!(read_form(&old), Err(Detail::NoForm));
     }
 
     // The `Ask` row is read against the question's headers: a header holding two blanks or
@@ -3917,11 +4120,16 @@ Ready to submit your answers?
     fn q_the_bypass_permissions_warning_is_no_question_form() {
         let bypass = "WARNING: Claude Code running in Bypass Permissions mode\n\n\
                       ❯ 1. No, exit\n  2. Yes, I accept\n\nEnter to confirm · Esc to cancel\n";
-        let (lines, visible_from) = screen_lines(bypass);
-        assert!(hint_footer(&lines, visible_from).is_some());
-        assert_eq!(ask_form_footer(&lines, visible_from), None);
-        assert!(!is_question_form(bypass));
-        assert_eq!(read_form(bypass), Err(Detail::NoForm));
+        // The same in lower case, as 2.1.345 draws its form's and trust dialog's hints (this
+        // warning was not recorded on 2.1.345): still no question form's footer.
+        let lower = bypass.replace("Enter to confirm · Esc", "enter to confirm · esc");
+        for bypass in [bypass, lower.as_str()] {
+            let (lines, visible_from) = screen_lines(bypass);
+            assert!(hint_footer(&lines, visible_from).is_some(), "{bypass}");
+            assert_eq!(ask_form_footer(&lines, visible_from), None, "{bypass}");
+            assert!(!is_question_form(bypass), "{bypass}");
+            assert_eq!(read_form(bypass), Err(Detail::NoForm), "{bypass}");
+        }
     }
 
     // The review counts only with "Submit answers" and "Cancel" on the visible screen, and its
