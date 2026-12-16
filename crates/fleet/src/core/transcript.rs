@@ -74,6 +74,10 @@ pub struct Entry {
     pub text: String,
     #[serde(rename = "final", skip_serializing_if = "Option::is_none")]
     pub final_: Option<bool>,
+    /// `assistant`: the API error Claude Code wrote in place of a reply, by its kind as the
+    /// transcript names it (`computer_slept`, `usage_limit_reached`, `server_error`…).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub queued: bool,
     /// `command`: the command (`/model`, `!`).
@@ -126,6 +130,7 @@ impl Entry {
             ts,
             text,
             final_: None,
+            error: None,
             queued: false,
             name: None,
             args: None,
@@ -859,6 +864,13 @@ impl LineParser for Claude {
             }
             let body = text_of(content, "text");
             let body = body.trim();
+            // Claude Code's own message when the API call failed: the Turn ended on an error, not a reply.
+            let error = (entry["isApiErrorMessage"] == true).then(|| {
+                str_at(entry, "apiError")
+                    .or_else(|| str_at(entry, "error"))
+                    .unwrap_or("unknown")
+                    .to_string()
+            });
             if !body.is_empty() {
                 let final_ = str_at(msg, "stop_reason") != Some("tool_use");
                 match self
@@ -869,6 +881,9 @@ impl LineParser for Claude {
                         let prev = &mut out[i];
                         prev.text = format!("{}\n\n{body}", prev.text);
                         prev.final_ = Some(prev.final_.unwrap_or(false) || final_);
+                        if error.is_some() {
+                            prev.error = error;
+                        }
                         if ts.is_some() {
                             prev.ts = ts.clone();
                         }
@@ -876,7 +891,9 @@ impl LineParser for Claude {
                     }
                     None => {
                         self.glue = msg_id.is_some().then_some(out.len());
-                        out.push(Entry::assistant(body.to_string(), ts.clone(), final_));
+                        let mut e = Entry::assistant(body.to_string(), ts.clone(), final_);
+                        e.error = error;
+                        out.push(e);
                     }
                 }
                 self.last_assistant_id = msg_id;
@@ -1752,6 +1769,56 @@ mod tests {
         assert_eq!(es.len(), 2);
         assert_eq!(es[1].text, "part one\n\npart two");
         assert_eq!(es[1].final_, Some(true));
+    }
+
+    #[test]
+    fn claude_api_errors_carry_their_kind() {
+        let failed = |text: &str, extra: Value| {
+            let mut a = asst(
+                json!([{ "type": "text", "text": text }]),
+                &format!("syn-{text}"),
+                "stop_sequence",
+            );
+            a["message"]["model"] = json!("<synthetic>");
+            a["isApiErrorMessage"] = json!(true);
+            for (k, v) in extra.as_object().unwrap() {
+                a[k] = v.clone();
+            }
+            a
+        };
+        let text = jl(&[
+            user(json!("q")),
+            asst(
+                json!([{ "type": "text", "text": "Reading." }]),
+                "m1",
+                "end_turn",
+            ),
+            failed(
+                "API Error: Your computer went to sleep mid-response.",
+                json!({ "error": "server_error", "apiError": "computer_slept" }),
+            ),
+            user(json!("go on")),
+            failed("Request timed out.", json!({ "error": "server_error" })),
+            failed("Something odd.", json!({})),
+        ]);
+        let es = claude(&text);
+        let errors: Vec<_> = es.iter().map(|e| e.error.as_deref()).collect();
+        assert_eq!(
+            errors,
+            vec![
+                None,
+                None,
+                Some("computer_slept"),
+                None,
+                Some("server_error"),
+                Some("unknown")
+            ]
+        );
+        assert_eq!(es[2].kind, Kind::Assistant);
+        assert_eq!(es[2].final_, Some(true));
+        let json = serde_json::to_value(&es).unwrap();
+        assert_eq!(json[2]["error"], "computer_slept");
+        assert!(json[1].get("error").is_none());
     }
 
     #[test]

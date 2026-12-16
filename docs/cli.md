@@ -337,7 +337,10 @@ hook output, bookkeeping entries, subagent (sidechain) messages.
 
 - Entry fields: `cursor`, `role` (`user` | `assistant`), `kind` (`user` | `assistant` | `command` |
   `system` | `question` | `tool_call`), `ts` (RFC 3339 or `null`), `text` (Markdown for `assistant`).
-  `assistant`: `final` (the turn ended on it). `user`: `queued: true` while still waiting in Claude's
+  `assistant`: `final` (the turn ended on it), and `error` when it is the API error Claude Code
+  wrote in place of a reply: its kind, the transcript's `apiError`, else its `error`, else
+  `unknown` (`computer_slept`, `connection_failed`, `usage_limit_reached`, `authentication_failed`,
+  `server_error`…). `user`: `queued: true` while still waiting in Claude's
   queue. `command`: `name`, `args`. `tool_call`: `id`, `tool`, `summary` (≤ 120 chars). `question`:
   `id`, `questions` (`[{ question, header, multiSelect, options: [{ label, description, preview? }] }]`
   — `preview`, a string, only when the tool input gives the option a non-blank one: as the
