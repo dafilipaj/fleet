@@ -369,7 +369,7 @@ pub fn fnv1a(bytes: &[u8]) -> u32 {
 // ------------------------------------------------------------------ text helpers
 
 /// The `blockType` text parts of a message `content` (a string, or a list of blocks).
-fn text_of(content: Option<&Value>, block_type: &str) -> String {
+pub(crate) fn text_of(content: Option<&Value>, block_type: &str) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(blocks)) => blocks

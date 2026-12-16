@@ -441,7 +441,7 @@ by — with no config, `local`):
 | `waiting_for` | string \| null | what a `waiting` session is blocked on |
 | `updated_at` | number \| null | last status change, ms since epoch |
 | `background` | object \| null | what runs beside the main thread: `{ agents: [{ id, description, type, model, background, started_at, last_activity_at, activity }], shells }` (`background: false` = a foreground agent; `activity` = its last tool call, like `Bash: run the tests`); `null` = none or unknown |
-| `prompted_at` | number \| null | last human prompt (transcript `origin.kind: "human"`), ms since epoch; `null` when unknown (none yet, Codex / pi). The web list sorts by it |
+| `prompted_at` | number \| null | last human prompt (transcript `origin.kind: "human"`, a prompt typed while it worked once taken from its queue included), ms since epoch; `null` when unknown (none yet, Codex / pi). The web list sorts by it |
 | `tty` | string \| null | |
 | `backend` | string | `tmux` \| `iterm` \| `unknown` |
 | `handle` | string \| null | tmux pane id or iTerm session id |

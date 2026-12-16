@@ -1,7 +1,8 @@
 //! When a Claude session was last *prompted*: the timestamp of the last main-thread
 //! user entry its transcript records as typed by a human (`origin.kind: "human"`;
-//! `fleet send` types into the terminal, so it counts too). Tool results, task
-//! notifications, meta entries and compact summaries do not.
+//! `fleet send` types into the terminal, so it counts too), or of a prompt typed while it
+//! worked, which Claude records as a `queued_command` attachment once it takes it. Tool
+//! results, task notifications, meta entries and compact summaries do not.
 //!
 //! This is `prompted_at` in `fleet list --json` — a calmer ordering key than
 //! `updated_at`, which moves on every status change (each turn start and end).
@@ -122,17 +123,43 @@ fn scan(path: &Path, start: u64, size: u64, aligned: bool) -> Option<Scanned> {
 fn last_prompt(text: &str) -> Option<i64> {
     text.lines().rev().find_map(|line| {
         // Cheap pre-filter: most lines are assistant entries or tool results.
-        if !line.contains("\"user\"") || line.contains("\"tool_result\"") {
+        let queued = line.contains("\"queued_command\"");
+        if !queued && (!line.contains("\"user\"") || line.contains("\"tool_result\"")) {
             return None;
         }
         let v: serde_json::Value = serde_json::from_str(line).ok()?;
-        if v["type"] != "user" || v["isSidechain"] == true || v["isMeta"] == true {
+        if v["isSidechain"] == true || v["isMeta"] == true {
             return None;
         }
-        // Older transcripts carry no origin: anything but a compact summary was typed.
-        let human = match v["origin"]["kind"].as_str() {
-            Some(kind) => kind == "human",
-            None => v["isCompactSummary"] != true && v["origin"].is_null(),
+        let human = if v["type"] == "attachment" {
+            // A prompt typed while it worked, taken from its queue, as `messages` reads one: not a
+            // task notification; an origin, when it has one, says a person typed it; and it says
+            // something.
+            let a = &v["attachment"];
+            let typed = !super::questions::truthy(&a["origin"]) || a["origin"]["kind"] == "human";
+            let words = super::transcript::text_of(a.get("prompt"), "text");
+            a["type"] == "queued_command"
+                && a["commandMode"] == "prompt"
+                && typed
+                && super::transcript::classify_user_text(&words)
+                    .is_some_and(|c| !c.text.trim().is_empty())
+        } else if v["type"] == "user" {
+            // A tool result is never a prompt, whatever its text (the pre-filter lets one through
+            // that mentions a queued command).
+            let result = v.get("toolUseResult").is_some()
+                || v["message"]["content"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(|b| b["type"] == "tool_result"));
+            if result {
+                return None;
+            }
+            // Older transcripts carry no origin: anything but a compact summary was typed.
+            match v["origin"]["kind"].as_str() {
+                Some(kind) => kind == "human",
+                None => v["isCompactSummary"] != true && v["origin"].is_null(),
+            }
+        } else {
+            false
         };
         if !human {
             return None;
@@ -231,6 +258,66 @@ mod tests {
         // No origin (older Claude Code): a plain user entry still counts.
         assert_eq!(last_prompt(&user("old", T2, None)), Some(ms(T2)));
         assert_eq!(last_prompt(&assistant(T1)), None);
+    }
+
+    fn queued(prompt: &str, at: &str, mode: &str, origin: Option<&str>) -> String {
+        let mut v = serde_json::json!({
+            "type": "attachment", "timestamp": at, "isSidechain": false,
+            "attachment": {"type": "queued_command", "prompt": prompt, "commandMode": mode}
+        });
+        if let Some(kind) = origin {
+            v["attachment"]["origin"] = serde_json::json!({ "kind": kind });
+        }
+        v.to_string()
+    }
+
+    #[test]
+    fn a_prompt_taken_from_the_queue_counts() {
+        let text = [
+            user("first", T1, Some("human")),
+            assistant(T1),
+            queued("and the old harbour too", T2, "prompt", Some("human")),
+        ]
+        .join("\n");
+        assert_eq!(last_prompt(&text), Some(ms(T2)));
+        // No origin (older Claude Code): still typed.
+        assert_eq!(
+            last_prompt(&queued("next", T3, "prompt", None)),
+            Some(ms(T3))
+        );
+        // A task notification, a prompt something other than a person queued, one whose origin
+        // doesn't say, or one with no words: none is.
+        let notification = queued("<task-notification>", T3, "task-notification", None);
+        let other = queued("from a hook", T3, "prompt", Some("task-notification"));
+        let mut unsaid: serde_json::Value =
+            serde_json::from_str(&queued("unsure", T3, "prompt", None)).unwrap();
+        unsaid["attachment"]["origin"] = serde_json::json!({});
+        let empty = queued("  ", T3, "prompt", Some("human"));
+        let noise = queued(
+            "<local-command-stdout>ok</local-command-stdout>",
+            T3,
+            "prompt",
+            None,
+        );
+        // Nor a tool result that mentions one.
+        let mentions = serde_json::json!({
+            "type": "user", "timestamp": T3,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "content": "queued_command"}
+            ]}
+        })
+        .to_string();
+        let text = [
+            user("first", T1, Some("human")),
+            notification,
+            other,
+            unsaid.to_string(),
+            empty,
+            noise,
+            mentions,
+        ]
+        .join("\n");
+        assert_eq!(last_prompt(&text), Some(ms(T1)));
     }
 
     #[test]
